@@ -1,4 +1,4 @@
-# Stage 1 coding harness
+# Coding harness (stage 1)
 
 This project is a small end-to-end coding harness for a local Ollama model. It
 copies a target repository, gives the model bounded file and check tools, runs
@@ -18,20 +18,19 @@ Requirements: Python 3.11+, Git, local Ollama, and Docker for contained check
 execution.
 
 ```bash
-cd ~/Downloads/POC
 python3 -m venv .venv
 source .venv/bin/activate
+
 python -m pip install -e '.[demo]'
 ./scripts/prepare_demo.sh
-ollama pull qwen2.5-coder:7b
+
 docker build -t poc-harness-python:3.11 -f docker/Dockerfile .
-python -m coding_harness check-config --config harness.example.toml
-python -m coding_harness run --config harness.example.toml
 ```
 
 Start Ollama in another terminal before `ollama pull`, and keep it running:
 
 ```bash
+ollama pull qwen2.5-coder:7b
 ollama serve
 ```
 
@@ -72,13 +71,11 @@ commit, creates a disposable copy, lets the model work there, and saves a diff.
 1. Start from a clean commit and create a branch:
 
    ```bash
-   git -C /absolute/path/to/repository status --short
-   git -C /absolute/path/to/repository switch -c harness-fix
-   git -C /absolute/path/to/repository rev-parse HEAD
+   git switch -c harness-fix
+   git rev-parse HEAD
    ```
 
-   The first command must print nothing. Put the commit printed by the last
-   command in `project.start_commit`.
+   Put the commit hash printed by the last command in `project.start_commit`.
 
 2. Copy `harness.example.toml` and configure:
 
@@ -114,8 +111,7 @@ commit, creates a disposable copy, lets the model work there, and saves a diff.
    git -C "$TARGET" diff
    ```
 
-6. Run the repository's normal tests once more in the original checkout.
-   Review the result, then commit it manually. The harness never pushes,
+6. Review the result, then commit it manually. The harness never pushes,
    merges, deploys, or commits on your behalf.
 
 ## What the run produces
@@ -130,19 +126,6 @@ Each run creates `.harness/runs/<timestamp-id>/` containing:
 The same information is printed in the terminal. A model summary never
 overrides the independent `verification_passed` result.
 
-## Configuration
-
-Copy `harness.example.toml` for another project and change:
-
-- `project.source`, `start_commit`, task, and writable path patterns;
-- `project.acceptance_dir`, which must be outside the source repository;
-- configured command arrays under `[[checks]]`;
-- Docker image, limits, and local Ollama model settings.
-
-Commands are arrays and run without a shell. The model can only select checks
-with `model_allowed=true`; it cannot invent an arbitrary command. Every final
-run executes all configured checks, including checks hidden from the model.
-
 ## Safety boundaries
 
 - The source is copied without `.git`, virtual environments, caches, common
@@ -150,9 +133,6 @@ run executes all configured checks, including checks hidden from the model.
 - Absolute paths, `..`, hidden paths, symlink paths, and writes outside the
   configured patterns are denied in application code.
 - Python edits are parsed before an atomic replacement.
-- `replace_file` can atomically replace an existing writable file after exact
-  substring edits become fragile; it has the same path, size, and Python syntax
-  checks as other write tools.
 - Tool requests use exact JSON schemas and exact argument sets.
 - Successful edits and edit mismatches return bounded current file content; a
   failed final verification also returns current changed text files so a model
@@ -160,22 +140,12 @@ run executes all configured checks, including checks hidden from the model.
 - After an exact edit mismatch, the next model schema requires a full-file
   replacement of that same path. The dispatcher enforces this phase even when
   a model ignores its schema; a successful replacement restores normal tools.
-- Once every model-visible check has passed after the latest mutation, the
-  controller immediately runs all independent checks. A fully verified result
-  completes without spending another model turn on a summary.
 - Repository and tool text is labelled as untrusted data in the system prompt
   and observations.
 - Docker runs configured checks with no network, a read-only container root,
   dropped capabilities, PID/memory/CPU limits, and only the disposable repo
   plus read-only acceptance directory mounted.
 - Commands have process-group cancellation, timeouts, and bounded output.
-- Push, merge, deployment, arbitrary bash, and host credentials are not
-  exposed.
-
-Docker does not make generated code trustworthy. Review the diff and check
-output before accepting it. The local process backend can access the host with
-the current user permissions, so its use is an explicit trusted-repository
-fallback.
 
 ## Tests
 
