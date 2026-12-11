@@ -1,0 +1,13 @@
+# Only configs listed here can be selected with `coding-harness start`.
+
+[[projects]]
+id = "cosmic-python"
+config = "harness.example.toml"
+
+[[projects]]
+id = "target-service-pricing"
+config = "harness.target_service.toml"
+
+[[projects]]
+id = "cosmic-python-stage2"
+config = "harness.stage2.toml"

@@ -1,0 +1,12 @@
+{"tool":"find_symbols","args":{"path":""}}
+{"tool":"module_dependencies","args":{"path":"model.py"}}
+{"tool":"read_file","args":{"path":"services.py"}}
+{"tool":"read_file","args":{"path":"model.py"}}
+{"tool":"edit_file","args":{"path":"model.py","old":"class OutOfStock(Exception):\n    pass\n\n\ndef allocate(line: OrderLine, batches: List[Batch]) -> str:\n","new":"class OutOfStock(Exception):\n    pass\n\n\nclass InvalidQuantity(Exception):\n    pass\n\n\ndef allocate(line: OrderLine, batches: List[Batch]) -> str:\n"}}
+{"tool":"edit_file","args":{"path":"model.py","old":"    def can_allocate(self, line: OrderLine) -> bool:\n        return self.sku == line.sku and self.available_quantity >= line.qty\n","new":"    def can_allocate(self, line: OrderLine) -> bool:\n        return (\n            self.sku == line.sku\n            and line.qty > 0\n            and self.available_quantity >= line.qty\n        )\n"}}
+{"tool":"edit_file","args":{"path":"services.py","old":"class InvalidSku(Exception):\n    pass\n\n\ndef is_valid_sku(sku, batches):\n    return sku in {b.sku for b in batches}\n\n\ndef allocate(line: OrderLine, repo: AbstractRepository, session) -> str:\n    batches = repo.list()\n    if not is_valid_sku(line.sku, batches):\n        raise InvalidSku(f\"Invalid sku {line.sku}\")\n    batchref = model.allocate(line, batches)\n    session.commit()\n    return batchref\n","new":"class InvalidSku(Exception):\n    pass\n\n\ndef is_valid_sku(sku, batches):\n    return sku in {b.sku for b in batches}\n\n\ndef allocate(line: OrderLine, repo: AbstractRepository, session) -> str:\n    if line.qty <= 0:\n        raise model.InvalidQuantity(f\"Quantity must be positive, got {line.qty}\")\n    batches = repo.list()\n    if not is_valid_sku(line.sku, batches):\n        raise InvalidSku(f\"Invalid sku {line.sku}\")\n    batchref = model.allocate(line, batches)\n    session.commit()\n    return batchref\n\n\ndef add_batch(ref, sku, qty, eta, repo, session):\n    repo.add(model.Batch(ref, sku, qty, eta))\n    session.commit()\n\n\ndef deallocate(line: OrderLine, repo: AbstractRepository, session):\n    for batch in repo.list():\n        batch.deallocate(line)\n    session.commit()\n"}}
+{"tool":"run_check","args":{"name":"stage2_feature"}}
+{"tool":"run_check","args":{"name":"regression"}}
+{"tool":"run_check","args":{"name":"quality"}}
+{"tool":"run_check","args":{"name":"build"}}
+{"final":"Implemented the quantity validation across the service and domain and preserved the Stage 1 service operations; configured checks verify the behavior."}

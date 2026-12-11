@@ -1,0 +1,88 @@
+[project]
+name = "cosmic-python-stage2"
+source = "vendor/cosmic-python"
+runs_dir = ".harness/stage2-runs"
+acceptance_dir = "demo/stage2_cosmic_acceptance"
+start_commit = "17215904806967ee80a71ce0c6f771932382ed0f"
+writable = ["services.py", "model.py"]
+mode = "edit"
+task = """
+Implement the requested allocation and batch service behavior in this disposable checkout. Preserve existing behavior for valid positive-quantity calls and keep all public function signatures unchanged.
+
+Work in this order:
+1. Use repository navigation, then read the current domain and service implementations and their callers. Treat the checked-out files as authoritative; do not assume any requested function already exists or is missing.
+2. In the domain module, define model.InvalidQuantity exactly once if needed. Make Batch.can_allocate(line) return False for line.qty <= 0; it must not raise for those values.
+3. In services.allocate(line, repo, session), reject line.qty <= 0 by raising model.InvalidQuantity before calling repo.list(), checking the SKU, calling model.allocate(), or committing. This order matters: for an invalid quantity, no repository access, allocation, or commit may happen, even if the SKU would also be invalid. Leave the positive-quantity path and its return value unchanged.
+4. Ensure services.add_batch(ref, sku, qty, eta, repo, session) exists with that exact signature. It must create model.Batch(ref, sku, qty, eta), call repo.add(batch), then call session.commit().
+5. Ensure services.deallocate(line, repo, session) exists with that exact signature. It must get batches from repo.list(), call batch.deallocate(line) on each batch, then call session.commit(). Preserve the existing Batch.deallocate behavior.
+6. Make only the smallest production edits needed. Do not edit acceptance checks, regression tests, configuration, or unrelated files. The configured write allowlist is authoritative.
+7. After implementation, run stage2_feature first. If it fails, use its exact failure and the current source to make a relevant code change before trying that check again; do not repeat it unchanged. Then run regression, quality, and build. Confirm each actual result before summarizing.
+
+The acceptance requirements are: valid positive allocations still work; zero and negative quantities make Batch.can_allocate return False and make services.allocate raise model.InvalidQuantity before any repository or commit call; add_batch adds and commits one Batch; deallocate removes the line from every listed batch and commits. Do not report a requirement as complete unless the corresponding implementation and configured checks confirm it. If you cannot complete a requirement, state exactly what remains and the observed failure.
+"""
+acceptance_criteria = [
+  "Positive quantity allocations retain their existing behavior and public signatures.",
+  "Zero and negative quantities are rejected at the service boundary with model.InvalidQuantity.",
+  "Batch.can_allocate returns false for non-positive quantities.",
+  "add_batch and deallocate preserve the Stage 1 service contracts.",
+]
+
+[model]
+name = "qwen3.8:27b"
+endpoint = "http://127.0.0.1:11434/api/chat"
+timeout_seconds = 1800
+context_tokens = 16384
+predict_tokens = 512
+
+[limits]
+max_actions = 24
+max_inspection_actions = 4
+max_retries = 3
+max_file_bytes = 100000
+max_tool_output_bytes = 20000
+max_command_output_bytes = 50000
+max_repo_bytes = 50000000
+max_files = 5000
+max_context_chars = 32000
+
+# This reviewed public demo uses the process fallback because Docker is not
+# running in the current environment. Set backend="docker" for contained runs.
+[execution]
+backend = "process"
+allow_local_process = true
+docker_image = "poc-harness-python:3.11"
+memory_mb = 512
+cpu_seconds = 30
+pids = 64
+
+[[checks]]
+name = "regression"
+kind = "regression"
+command = ["python3", "-m", "pytest", "-q", "test_batches.py", "test_allocate.py", "test_services.py", "test_repository.py", "test_orm.py"]
+cwd = "repo"
+model_allowed = true
+timeout_seconds = 60
+
+[[checks]]
+name = "stage2_feature"
+kind = "acceptance"
+command = ["python3", "feature_check.py"]
+cwd = "acceptance"
+model_allowed = true
+timeout_seconds = 30
+
+[[checks]]
+name = "quality"
+kind = "lint"
+command = ["python3", "quality_check.py"]
+cwd = "acceptance"
+model_allowed = true
+timeout_seconds = 30
+
+[[checks]]
+name = "build"
+kind = "other"
+command = ["python3", "build_check.py"]
+cwd = "acceptance"
+model_allowed = true
+timeout_seconds = 30
