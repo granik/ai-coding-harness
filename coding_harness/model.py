@@ -6,6 +6,7 @@ import http.client
 import json
 from pathlib import Path
 import socket
+from time import perf_counter
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,8 +49,17 @@ class OllamaModel:
         ):
             raise ModelError("Ollama endpoint must be local HTTP without credentials")
         self.config = config
+        self.last_metrics: dict = {}
 
-    def generate(self, messages: list[dict[str, str]], schema: dict) -> str:
+    def generate(
+        self,
+        messages: list[dict[str, str]],
+        schema: dict,
+        *,
+        repair: bool = False,
+    ) -> str:
+        started = perf_counter()
+        self.last_metrics = {}
         payload = {
             "model": self.config.name,
             "messages": messages,
@@ -62,7 +72,11 @@ class OllamaModel:
                 # completion instead of reproducing it until the retry limit.
                 "temperature": _generation_temperature(messages),
                 "num_ctx": self.config.context_tokens,
-                "num_predict": self.config.predict_tokens,
+                "num_predict": (
+                    self.config.repair_predict_tokens
+                    if repair
+                    else self.config.predict_tokens
+                ),
                 "repeat_last_n": 64,
                 "repeat_penalty": 1.05,
             },
@@ -84,6 +98,20 @@ class OllamaModel:
             content = body["message"]["content"]
             if not isinstance(content, str):
                 raise TypeError("message.content is not text")
+            metric_keys = (
+                "total_duration",
+                "load_duration",
+                "prompt_eval_count",
+                "prompt_eval_duration",
+                "eval_count",
+                "eval_duration",
+            )
+            self.last_metrics = {
+                key: body[key] for key in metric_keys if key in body
+            }
+            self.last_metrics["client_elapsed_seconds"] = round(
+                perf_counter() - started, 3
+            )
             return content
         except urllib.error.HTTPError as error:
             detail = error.read(4_000).decode("utf-8", errors="replace")
@@ -121,7 +149,13 @@ class ScriptedModel:
             replies.append(json.dumps(value, ensure_ascii=False))
         return cls(replies)
 
-    def generate(self, messages: list[dict[str, str]], schema: dict) -> str:
+    def generate(
+        self,
+        messages: list[dict[str, str]],
+        schema: dict,
+        *,
+        repair: bool = False,
+    ) -> str:
         self.calls.append([dict(message) for message in messages])
         self.schemas.append(schema)
         if not self.replies:

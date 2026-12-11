@@ -52,6 +52,7 @@ class DisposableWorkspace:
         max_repo_bytes: int,
         max_files: int,
         baseline: dict[str, SnapshotEntry],
+        source: Path | None = None,
     ) -> None:
         self.run_root = run_root
         self.repo = repo
@@ -60,6 +61,7 @@ class DisposableWorkspace:
         self.max_repo_bytes = max_repo_bytes
         self.max_files = max_files
         self._baseline = baseline
+        self.source = source.resolve() if source is not None else repo
 
     @classmethod
     def create(
@@ -98,7 +100,37 @@ class DisposableWorkspace:
             max_repo_bytes=max_repo_bytes,
             max_files=max_files,
             baseline=baseline,
+            source=source,
         )
+
+    @classmethod
+    def reopen(
+        cls, run_root: Path, source: Path, *, writable: tuple[str, ...],
+        max_file_bytes: int, max_repo_bytes: int, max_files: int,
+    ) -> "DisposableWorkspace":
+        run_root = run_root.resolve()
+        repo = (run_root / "repo").resolve()
+        baseline_root = (run_root / "control" / "baseline").resolve()
+        if not repo.is_relative_to(run_root) or not baseline_root.is_relative_to(run_root):
+            raise WorkspaceError("Saved workspace paths escaped their run directory")
+        if not repo.is_dir() or not baseline_root.is_dir():
+            raise WorkspaceError("Saved workspace or baseline is missing")
+        baseline = cls._snapshot(baseline_root, max_files=max_files)
+        return cls(
+            run_root=run_root, repo=repo, writable=writable,
+            max_file_bytes=max_file_bytes, max_repo_bytes=max_repo_bytes,
+            max_files=max_files, baseline=baseline, source=source,
+        )
+
+    def persist_baseline(self) -> None:
+        baseline = self.run_root / "control" / "baseline"
+        if baseline.exists():
+            return
+        baseline.mkdir(parents=True)
+        for relative, entry in self._baseline.items():
+            target = baseline / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(entry.content)
 
     @staticmethod
     def _excluded(name: str) -> bool:

@@ -1,4 +1,4 @@
-.PHONY: setup prepare-demo docker-image test demo-scripted run
+.PHONY: setup prepare-demo docker-image test demo-scripted run stage2 stage2-list
 
 setup:
 	python3 -m venv .venv
@@ -19,3 +19,10 @@ demo-scripted:
 run:
 	.venv/bin/python -m coding_harness run --config harness.example.toml
 
+
+# Deterministic Stage 2 cross-module feature demonstration
+stage2:
+	.venv/bin/python -m coding_harness start --registry projects.toml --project cosmic-python-stage2 --scripted demo/stage2_scripted.jsonl
+
+stage2-list:
+	.venv/bin/python -m coding_harness projects --registry projects.toml

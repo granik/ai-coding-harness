@@ -21,6 +21,7 @@ class ProjectConfig:
     task: str
     writable: tuple[str, ...]
     mode: str = "edit"
+    acceptance_criteria: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class ModelConfig:
     timeout_seconds: int = 300
     context_tokens: int = 16_384
     predict_tokens: int = 2_048
+    repair_predict_tokens: int = 4_096
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,7 @@ class LimitsConfig:
     max_command_output_bytes: int = 50_000
     max_repo_bytes: int = 50_000_000
     max_files: int = 5_000
+    max_context_chars: int = 32_000
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,9 @@ def load_config(path: str | Path) -> HarnessConfig:
         isinstance(item, str) and item for item in writable_value
     ):
         raise ConfigError("project.writable must be a list of path patterns")
+    criteria_value = project_data.get("acceptance_criteria", [])
+    if not isinstance(criteria_value, list):
+        raise ConfigError("project.acceptance_criteria must be a list of strings")
     project = ProjectConfig(
         name=_string(project_data.get("name", source.name), "project.name"),
         source=source,
@@ -176,6 +182,10 @@ def load_config(path: str | Path) -> HarnessConfig:
         task=_string(project_data.get("task", ""), "project.task"),
         writable=tuple(writable_value),
         mode=_project_mode(project_data.get("mode", "edit")),
+        acceptance_criteria=tuple(
+            _string(item, f"project.acceptance_criteria[{index}]")
+            for index, item in enumerate(criteria_value)
+        ),
     )
 
     model_data = _table(data, "model")
@@ -187,7 +197,7 @@ def load_config(path: str | Path) -> HarnessConfig:
         timeout_seconds=_positive(
             model_data.get("timeout_seconds", ModelConfig.timeout_seconds),
             "model.timeout_seconds",
-            maximum=900,
+            maximum=1_800,
         ),
         context_tokens=_positive(
             model_data.get("context_tokens", ModelConfig.context_tokens),
@@ -196,6 +206,12 @@ def load_config(path: str | Path) -> HarnessConfig:
         predict_tokens=_positive(
             model_data.get("predict_tokens", ModelConfig.predict_tokens),
             "model.predict_tokens",
+        ),
+        repair_predict_tokens=_positive(
+            model_data.get(
+                "repair_predict_tokens", ModelConfig.repair_predict_tokens
+            ),
+            "model.repair_predict_tokens",
         ),
     )
 
@@ -241,6 +257,10 @@ def load_config(path: str | Path) -> HarnessConfig:
         ),
         max_files=_positive(
             limits_data.get("max_files", defaults.max_files), "limits.max_files"
+        ),
+        max_context_chars=_positive(
+            limits_data.get("max_context_chars", defaults.max_context_chars),
+            "limits.max_context_chars",
         ),
     )
 

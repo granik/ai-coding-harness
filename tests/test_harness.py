@@ -105,6 +105,11 @@ class HarnessTestCase(unittest.TestCase):
         )
         return config, workspace, runner, dispatcher
 
+    def read_existing_file(self, dispatcher, path):
+        result = dispatcher.dispatch({"tool": "read_file", "args": {"path": path}})
+        self.assertEqual(result["status"], "ok", result)
+        return result["output"]["content"]
+
     def test_file_tools_and_path_boundary(self):
         (self.source / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
         (self.source / "locked.py").write_text("LOCKED = True\n", encoding="utf-8")
@@ -289,6 +294,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, _workspace, _runner, dispatcher = self.make_parts(
             writable=("app.py", "new.py")
         )
+        self.read_existing_file(dispatcher, "app.py")
         variants = {}
         for variant in dispatcher.schema()["oneOf"]:
             tool_values = variant.get("properties", {}).get("tool", {}).get("enum")
@@ -375,6 +381,8 @@ class HarnessTestCase(unittest.TestCase):
         _config, workspace, _runner, dispatcher = self.make_parts(
             writable=("app.py", "tests/test_student.py")
         )
+        self.read_existing_file(dispatcher, "app.py")
+        self.read_existing_file(dispatcher, "tests/test_student.py")
 
         self.assertEqual(
             dispatcher.freeze_path("tests/test_student.py"),
@@ -437,6 +445,7 @@ class HarnessTestCase(unittest.TestCase):
         path = self.source / "app.py"
         path.write_text("def value():\n    return 1\n", encoding="utf-8")
         _config, workspace, _runner, dispatcher = self.make_parts()
+        self.read_existing_file(dispatcher, "app.py")
         result = dispatcher.dispatch(
             {
                 "tool": "edit_file",
@@ -457,6 +466,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, workspace, _runner, dispatcher = self.make_parts(
             writable=("app.py",)
         )
+        self.read_existing_file(dispatcher, "app.py")
         result = dispatcher.dispatch(
             {
                 "tool": "replace_file",
@@ -476,6 +486,7 @@ class HarnessTestCase(unittest.TestCase):
             "def value():\n    return 1\n", encoding="utf-8"
         )
         _config, _workspace, _runner, dispatcher = self.make_parts()
+        self.read_existing_file(dispatcher, "app.py")
         result = dispatcher.dispatch(
             {
                 "tool": "edit_file",
@@ -511,6 +522,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, workspace, _runner, dispatcher = self.make_parts(
             writable=("app.py",)
         )
+        self.read_existing_file(dispatcher, "app.py")
         invalid = dispatcher.dispatch(
             {
                 "tool": "replace_file",
@@ -555,6 +567,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, workspace, _runner, dispatcher = self.make_parts(
             writable=("app.py",)
         )
+        self.read_existing_file(dispatcher, "app.py")
 
         undefined = dispatcher.dispatch(
             {
@@ -639,6 +652,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, workspace, _runner, dispatcher = self.make_parts(
             writable=("tests/test_student.py",)
         )
+        self.read_existing_file(dispatcher, "tests/test_student.py")
 
         result = dispatcher.dispatch(
             {
@@ -673,6 +687,7 @@ class HarnessTestCase(unittest.TestCase):
         dispatcher.dispatch(
             {"tool": "read_file", "args": {"path": "tests/test_student.py"}}
         )
+        self.read_existing_file(dispatcher, "app.py")
 
         contaminated = dispatcher.dispatch(
             {
@@ -846,7 +861,10 @@ class HarnessTestCase(unittest.TestCase):
             for variant in model.schemas[0]["oneOf"]
             if "tool" in variant.get("properties", {})
         }
-        self.assertEqual(tool_names, {"list_files", "read_file", "search_files"})
+        self.assertEqual(
+            tool_names,
+            {"list_files", "read_file", "search_files", "git_status", "find_symbols", "module_dependencies"},
+        )
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["mode"], "read-only")
         self.assertEqual(report["counts"]["denied"], 2)
@@ -1140,6 +1158,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, _workspace, _runner, dispatcher = self.make_parts(
             writable=("app.py", "tests/test_student.py")
         )
+        self.read_existing_file(dispatcher, "tests/test_student.py")
 
         tool, path = dispatcher.align_tool_to_explicit_path(
             "edit_file",
@@ -1179,6 +1198,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=checks, writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 '{"final":"done"}',
@@ -1208,7 +1228,108 @@ class HarnessTestCase(unittest.TestCase):
         self.assertEqual(len(report["verification_attempts"]), 2)
         self.assertFalse(report["verification_attempts"][0]["passed"])
         self.assertTrue(report["verification_attempts"][1]["passed"])
-        self.assertIn("verification_failed", model.calls[1][-1]["content"])
+        repair_schema = model.schemas[1]
+        self.assertFalse(
+            any("final" in item.get("properties", {}) for item in repair_schema["oneOf"])
+        )
+        repair_request = "\n".join(
+            message["content"] for message in model.calls[1]
+        )
+        self.assertIn("verification_failed", repair_request)
+
+    def test_failed_model_check_requires_mutation_before_retry_or_final(self):
+        check = CheckSpec(
+            name="acceptance",
+            command=(sys.executable, "-c", "raise SystemExit(1)"),
+            cwd="repo",
+            kind="acceptance",
+            model_allowed=True,
+            timeout_seconds=5,
+        )
+        config, workspace, runner, dispatcher = self.make_parts(
+            checks=(check,), writable=("logic.py",)
+        )
+        model = ScriptedModel(
+            [
+                json.dumps({"tool": "run_check", "args": {"name": "acceptance"}}),
+                '{"final":"done"}',
+            ]
+        )
+        events = []
+
+        report = CodingHarness(
+            config=config,
+            workspace=workspace,
+            model=model,
+            dispatcher=dispatcher,
+            runner=runner,
+            emit=events.append,
+        ).run()
+
+        self.assertEqual(report["status"], "incomplete")
+        self.assertFalse(report["verification_passed"])
+        self.assertEqual(len(model.calls), 2)
+        repair_variants = model.schemas[1]["oneOf"]
+        self.assertFalse(
+            any("final" in item.get("properties", {}) for item in repair_variants)
+        )
+        self.assertFalse(
+            any(
+                item.get("properties", {}).get("tool", {}).get("enum")
+                == ["run_check"]
+                for item in repair_variants
+            )
+        )
+        self.assertEqual(
+            sum(
+                event.get("event") == "tool_start"
+                and event.get("tool") == "run_check"
+                for event in events
+            ),
+            1,
+        )
+        self.assertTrue(
+            any(event.get("event") == "repair_final_rejected" for event in events)
+        )
+
+    def test_repeated_final_without_workspace_change_does_not_rerun_checks(self):
+        check = CheckSpec(
+            name="acceptance",
+            command=(sys.executable, "-c", "raise SystemExit(1)"),
+            cwd="repo",
+            kind="acceptance",
+            model_allowed=False,
+            timeout_seconds=5,
+        )
+        config, workspace, runner, dispatcher = self.make_parts(
+            checks=(check,), writable=("logic.py",)
+        )
+        model = ScriptedModel(
+            ['{"final":"done"}', '{"final":"still done"}']
+        )
+        events = []
+
+        report = CodingHarness(
+            config=config,
+            workspace=workspace,
+            model=model,
+            dispatcher=dispatcher,
+            runner=runner,
+            emit=events.append,
+        ).run()
+
+        self.assertEqual(report["status"], "incomplete")
+        self.assertEqual(report["termination"], "verification_failed")
+        self.assertFalse(report["verification_passed"])
+        self.assertEqual(len(report["verification_attempts"]), 1)
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn("mandatory repair", report["error"])
+        self.assertEqual(
+            sum(event.get("event") == "check_start" for event in events), 1
+        )
+        self.assertTrue(
+            any(event.get("event") == "repair_final_rejected" for event in events)
+        )
 
     def test_failed_verification_includes_current_changed_file(self):
         (self.source / "logic.py").write_text(
@@ -1234,6 +1355,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=checks, writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1297,6 +1419,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(check,), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1308,9 +1431,6 @@ class HarnessTestCase(unittest.TestCase):
                             "new": "return 42",
                         },
                     }
-                ),
-                json.dumps(
-                    {"tool": "read_file", "args": {"path": "logic.py"}}
                 ),
                 json.dumps(
                     {
@@ -1351,7 +1471,16 @@ class HarnessTestCase(unittest.TestCase):
             second_schema["oneOf"][0]["properties"]["intent"]["minLength"],
             80,
         )
-        argument_schema = model.schemas[3]
+        argument_schema = next(
+            schema
+            for schema in model.schemas
+            if schema.get("properties", {})
+            .get("args", {})
+            .get("properties", {})
+            .get("path", {})
+            .get("enum")
+            == ["logic.py"]
+        )
         self.assertEqual(
             argument_schema["properties"]["args"]["properties"]["path"]["enum"],
             ["logic.py"],
@@ -1365,7 +1494,7 @@ class HarnessTestCase(unittest.TestCase):
         self.assertIn(
             "keep content for other paths out", recovery_request.lower()
         )
-        self.assertEqual(report["counts"]["denied"], 1)
+        self.assertEqual(report["counts"]["errors"], 1)
         self.assertEqual(report["status"], "complete")
         self.assertEqual(
             (workspace.repo / "logic.py").read_text(),
@@ -1398,6 +1527,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(acceptance,), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1479,6 +1609,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(check,), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         rejected_marker = "REJECTED_RECOVERY_" + ("x" * 1_000)
         model = ScriptedModel(
             [
@@ -1551,6 +1682,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(check,), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         rejected_marker = "SHOULD_NOT_BE_REPLAYED_" + ("x" * 500)
         model = ScriptedModel(
             [
@@ -1605,7 +1737,7 @@ class HarnessTestCase(unittest.TestCase):
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["termination"], "checks_passed")
         self.assertEqual(len(model.calls), 4)
-        self.assertEqual(report["counts"]["actions"], 5)
+        self.assertEqual(report["counts"]["actions"], 6)
         self.assertTrue(
             any(
                 event.get("event") == "tool_start"
@@ -1632,6 +1764,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(lint,), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1714,6 +1847,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(regression, quality), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1792,6 +1926,7 @@ class HarnessTestCase(unittest.TestCase):
             writable=("logic.py",),
             limits=limits,
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1879,6 +2014,7 @@ class HarnessTestCase(unittest.TestCase):
         config, workspace, runner, dispatcher = self.make_parts(
             checks=(regression,), writable=("logic.py",)
         )
+        self.read_existing_file(dispatcher, "logic.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -1998,6 +2134,8 @@ class HarnessTestCase(unittest.TestCase):
             checks=(quality, acceptance),
             writable=("logic.py", "tests/test_student.py"),
         )
+        self.read_existing_file(dispatcher, "logic.py")
+        self.read_existing_file(dispatcher, "tests/test_student.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -2088,6 +2226,7 @@ class HarnessTestCase(unittest.TestCase):
             writable=("logic.py", "tests/test_student.py"),
             limits=limits,
         )
+        self.read_existing_file(dispatcher, "logic.py")
         dispatcher.freeze_path("tests/test_student.py")
         model = ScriptedModel(
             [
@@ -2198,6 +2337,7 @@ class HarnessTestCase(unittest.TestCase):
             writable=("logic.py", "tests/test_student.py"),
             limits=limits,
         )
+        self.read_existing_file(dispatcher, "logic.py")
         dispatcher.freeze_path("tests/test_student.py")
         model = ScriptedModel(
             [
@@ -2492,7 +2632,7 @@ class HarnessTestCase(unittest.TestCase):
         }
         self.assertTrue(
             inspection_tools.issubset(
-                {"list_files", "read_file", "search_files"}
+                {"list_files", "read_file", "search_files", "git_status", "find_symbols", "module_dependencies"}
             )
         )
         self.assertNotIn("write_file", before_source_tools)
@@ -2540,6 +2680,7 @@ class HarnessTestCase(unittest.TestCase):
             limits=limits,
             task="Keep one useful regression test in tests/test_student.py.",
         )
+        self.read_existing_file(dispatcher, "tests/test_student.py")
         model = ScriptedModel(
             [
                 json.dumps(
@@ -2727,6 +2868,7 @@ class HarnessTestCase(unittest.TestCase):
         _config, _workspace, _runner, dispatcher = self.make_parts(
             checks=(check,), limits=limits
         )
+        self.read_existing_file(dispatcher, "app.py")
         action = {"tool": "run_check", "args": {"name": "regression"}}
         self.assertEqual(dispatcher.dispatch(action)["status"], "ok")
         self.assertEqual(dispatcher.dispatch(action)["status"], "ok")

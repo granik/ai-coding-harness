@@ -13,6 +13,7 @@ from typing import Callable
 
 from .config import CheckSpec, LimitsConfig
 from .executor import CheckRunner
+from .navigation import RepositoryNavigator
 from .workspace import DisposableWorkspace, WorkspaceError
 
 
@@ -29,6 +30,9 @@ TOOL_SPECS = {
     "search_files": ToolSpec(
         ("query",), "Search text files for a literal string."
     ),
+    "git_status": ToolSpec((), "Show source Git state and disposable-copy changes."),
+    "find_symbols": ToolSpec(("path",), "Find Python modules, classes, functions and methods; empty path scans the repository."),
+    "module_dependencies": ToolSpec(("path",), "Show imports and local importers for a Python module."),
     "write_file": ToolSpec(
         ("path", "content"), "Create one new UTF-8 file.", mutating=True
     ),
@@ -39,7 +43,7 @@ TOOL_SPECS = {
     ),
     "edit_file": ToolSpec(
         ("path", "old", "new"),
-        "Replace one exact unique non-empty string in an existing file.",
+        "Replace one exact unique non-empty string; Python function-header insertions can recover an omitted-annotation signature when the function name and parameter names match uniquely.",
         mutating=True,
     ),
     "run_check": ToolSpec(
@@ -195,6 +199,7 @@ class Dispatcher:
         runner: CheckRunner,
         checks: tuple[CheckSpec, ...],
         limits: LimitsConfig,
+        initial_state: dict | None = None,
     ) -> None:
         self.workspace = workspace
         self.runner = runner
@@ -206,23 +211,41 @@ class Dispatcher:
         self._read_paths: set[str] = set()
         self._search_queries: set[str] = set()
         self._file_evidence: dict[str, dict] = {}
+        self.navigator = RepositoryNavigator(workspace, max_items=100)
         self._frozen_paths: set[str] = set()
         self._inspection_actions = 0
         self._handlers: dict[str, Callable[..., dict]] = {
             "list_files": self._list_files,
             "read_file": self._read_file,
             "search_files": self._search_files,
+            "git_status": self._git_status,
+            "find_symbols": self._find_symbols,
+            "module_dependencies": self._module_dependencies,
             "write_file": self._write_file,
             "replace_file": self._replace_file,
             "edit_file": self._edit_file,
             "run_check": self._run_check,
         }
+        if initial_state:
+            stats = initial_state.get("stats", {})
+            self.stats = DispatchStats(**{
+                key: int(stats.get(key, 0))
+                for key in ("actions", "denied", "errors", "retries")
+            })
+            self._inspection_actions = int(initial_state.get("inspection_actions", 0))
+            self._read_paths = set(initial_state.get("read_paths", []))
+            self._search_queries = set(initial_state.get("search_queries", []))
+            self._file_evidence = dict(initial_state.get("file_evidence", {}))
+            self._frozen_paths = set(initial_state.get("frozen_paths", []))
+            self._last_failed_signature = initial_state.get("last_failed_signature")
+            self._consecutive_failures = int(initial_state.get("consecutive_failures", 0))
 
     def _tool_variants(
         self,
         *,
         only_tools: set[str] | None = None,
         unread_only: bool = False,
+        excluded_checks: set[str] | None = None,
     ) -> list[dict]:
         variants = []
         for name, spec in TOOL_SPECS.items():
@@ -251,6 +274,7 @@ class Dispatcher:
                     if (
                         self.workspace.is_writable(target)
                         and path not in self._frozen_paths
+                        and path in self._read_paths
                     ):
                         writable_files.append(path)
                 if not writable_files:
@@ -291,7 +315,10 @@ class Dispatcher:
                 }
             if name == "run_check":
                 allowed = sorted(
-                    check.name for check in self.checks.values() if check.model_allowed
+                    check.name
+                    for check in self.checks.values()
+                    if check.model_allowed
+                    and check.name not in (excluded_checks or set())
                 )
                 if not allowed:
                     continue
@@ -324,18 +351,23 @@ class Dispatcher:
         *,
         only_tools: set[str] | None = None,
         unread_only: bool = False,
+        excluded_checks: set[str] | None = None,
+        allow_final: bool = True,
     ) -> dict:
         variants = self._tool_variants(
-            only_tools=only_tools, unread_only=unread_only
+            only_tools=only_tools,
+            unread_only=unread_only,
+            excluded_checks=excluded_checks,
         )
-        variants.append(
-            {
-                "type": "object",
-                "properties": {"final": {"type": "string"}},
-                "required": ["final"],
-                "additionalProperties": False,
-            }
-        )
+        if allow_final:
+            variants.append(
+                {
+                    "type": "object",
+                    "properties": {"final": {"type": "string"}},
+                    "required": ["final"],
+                    "additionalProperties": False,
+                }
+            )
         return {"oneOf": variants}
 
     def selection_schema(
@@ -346,10 +378,13 @@ class Dispatcher:
         detailed_plan: bool = False,
         plan_cases: tuple[str, ...] = (),
         allow_final: bool = True,
+        excluded_checks: set[str] | None = None,
     ) -> dict:
         """Small first-stage grammar that selects a tool or finishes."""
         variants = self._tool_variants(
-            only_tools=only_tools, unread_only=unread_only
+            only_tools=only_tools,
+            unread_only=unread_only,
+            excluded_checks=excluded_checks,
         )
         choices = []
         for variant in variants:
@@ -625,6 +660,18 @@ class Dispatcher:
             "frozen_paths": self.frozen_paths(),
         }
 
+    def session_state(self) -> dict:
+        return {
+            "stats": self.stats.to_dict(),
+            "inspection_actions": self._inspection_actions,
+            "read_paths": sorted(self._read_paths),
+            "search_queries": sorted(self._search_queries),
+            "file_evidence": self.file_evidence(),
+            "frozen_paths": self.frozen_paths(),
+            "last_failed_signature": self._last_failed_signature,
+            "consecutive_failures": self._consecutive_failures,
+        }
+
     def freeze_path(self, path: str) -> str:
         """Remove an existing path from mutation schemas for this run."""
         target = self.workspace.resolve(path, must_exist=True)
@@ -790,6 +837,24 @@ class Dispatcher:
                             ),
                         )
                     )
+                if (
+                    tool in {"edit_file", "replace_file"}
+                    and relative not in self._read_paths
+                ):
+                    return finish(
+                        self._result(
+                            "denied",
+                            {
+                                "message": (
+                                    "Read this existing file with read_file before "
+                                    "editing it. The model must anchor changes to the "
+                                    "current contents."
+                                ),
+                                "path": relative,
+                                "next_action": "read_file",
+                            },
+                        )
+                    )
         if (
             required_test_count is not None
             and tool in {"write_file", "replace_file", "edit_file"}
@@ -929,6 +994,7 @@ class Dispatcher:
         if not query:
             return self._result("error", "Search query must not be empty.")
         matches = []
+        hit_limit = False
         for relative in self.workspace.list_files():
             target = self.workspace.resolve(relative, must_exist=True)
             try:
@@ -945,10 +1011,12 @@ class Dispatcher:
                                 }
                             )
                             if len(matches) >= 100:
+                                hit_limit = True
                                 break
             except (OSError, UnicodeDecodeError):
                 continue
             if len(matches) >= 100:
+                hit_limit = True
                 break
         output, truncated = self._bounded_text(json.dumps(matches, ensure_ascii=False))
         self._search_queries.add(query)
@@ -957,9 +1025,34 @@ class Dispatcher:
             "ok",
             {
                 "matches": matches if not truncated else output,
-                "truncated": truncated,
+                "truncated": truncated or hit_limit,
             },
         )
+
+    def _git_status(self) -> dict:
+        state = self.navigator.git_state()
+        state["working_copy_changes"] = self.workspace.changed_files()
+        self._inspection_actions += 1
+        return self._result("ok", state)
+
+    def _find_symbols(self, path: str) -> dict:
+        if path:
+            self.workspace.resolve(path, must_exist=True)
+        result = self.navigator.symbols(path or None)
+        output, truncated = self._bounded_text(json.dumps(result, ensure_ascii=False))
+        self._inspection_actions += 1
+        return self._result("ok", json.loads(output) if not truncated else {
+            "symbols": result["symbols"][:20], "truncated": True,
+            "message": "Navigation output shortened by configured tool limit.",
+        })
+
+    def _module_dependencies(self, path: str) -> dict:
+        result = self.navigator.dependencies(path)
+        output, truncated = self._bounded_text(json.dumps(result, ensure_ascii=False))
+        self._inspection_actions += 1
+        return self._result("ok", json.loads(output) if not truncated else {
+            **result, "imported_by": result["imported_by"][:20], "truncated": True,
+        })
 
     @staticmethod
     def _validate_python(path: Path, content: str) -> None:
@@ -1100,6 +1193,74 @@ class Dispatcher:
             },
         )
 
+    @staticmethod
+    def _signature_anchor_edit(
+        current: str, old: str, new: str
+    ) -> tuple[str, str] | None:
+        """Recover a common stale Python edit anchor without guessing its body.
+
+        Small local models often omit annotations when they copy a function
+        signature. If the proposed replacement is exactly that signature plus
+        an insertion, match the function by name and parameter names, then keep
+        the actual source signature and apply only the requested insertion.
+        """
+        if not new.startswith(old) or len(new) == len(old):
+            return None
+        try:
+            old_tree = ast.parse(old + "\n    pass\n")
+            current_tree = ast.parse(current)
+        except SyntaxError:
+            return None
+        old_function = next(
+            (
+                node
+                for node in old_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ),
+            None,
+        )
+        if old_function is None:
+            return None
+
+        def argument_names(arguments: ast.arguments) -> tuple[str, ...]:
+            return tuple(
+                [item.arg for item in arguments.posonlyargs]
+                + [item.arg for item in arguments.args]
+                + ([arguments.vararg.arg] if arguments.vararg else [])
+                + [item.arg for item in arguments.kwonlyargs]
+                + ([arguments.kwarg.arg] if arguments.kwarg else [])
+            )
+
+        expected_args = argument_names(old_function.args)
+        candidates = [
+            node
+            for node in ast.walk(current_tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == old_function.name
+            and argument_names(node.args) == expected_args
+        ]
+        if len(candidates) != 1:
+            return None
+
+        function = candidates[0]
+        lines = current.splitlines(keepends=True)
+        index = function.lineno - 1
+        if index >= len(lines):
+            return None
+        actual_header = lines[index]
+        if not actual_header.rstrip("\r\n").endswith(":"):
+            # Multiline signatures need a richer edit contract; leave them to
+            # the ordinary safe recovery path.
+            return None
+        suffix = new[len(old):]
+        updated = (
+            "".join(lines[:index])
+            + actual_header.rstrip("\r\n")
+            + suffix
+            + "".join(lines[index + 1:])
+        )
+        return updated, actual_header.rstrip("\r\n")
+
     def _edit_file(self, path: str, old: str, new: str) -> dict:
         target = self.workspace.resolve(path, must_exist=True)
         self.workspace.require_writable(target)
@@ -1113,13 +1274,22 @@ class Dispatcher:
                 target, current, "old and new are identical."
             )
         count = current.count(old)
+        recovered_signature = None
         if count != 1:
-            return self._edit_recovery_error(
-                target,
-                current,
-                f"old occurs {count} times; expected exactly once.",
+            recovered = (
+                self._signature_anchor_edit(current, old, new)
+                if count == 0 and target.suffix == ".py"
+                else None
             )
-        updated = current.replace(old, new, 1)
+            if recovered is None:
+                return self._edit_recovery_error(
+                    target,
+                    current,
+                    f"old occurs {count} times; expected exactly once.",
+                )
+            updated, recovered_signature = recovered
+        else:
+            updated = current.replace(old, new, 1)
         if len(updated.encode("utf-8")) > self.limits.max_file_bytes:
             return self._edit_recovery_error(
                 target, current, "Edited file exceeds the size limit."
@@ -1141,6 +1311,14 @@ class Dispatcher:
                 "edited": True,
                 "current_content": visible_updated,
                 "truncated": truncated,
+                **(
+                    {
+                        "recovered_signature_anchor": recovered_signature,
+                        "recovery": "matched function name and parameter names; preserved source signature",
+                    }
+                    if recovered_signature is not None
+                    else {}
+                ),
             },
         )
 
