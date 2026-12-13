@@ -28,15 +28,14 @@ ollama serve
 Then run the task from the project root:
 
 ```bash
-uv run coding-harness check-config \
+./coding-harness check-config \
   --config harness.target_service.toml
 
-uv run coding-harness run \
+./coding-harness run \
   --config harness.target_service.toml
 ```
 
-This config targets `demo/target-service` and runs checks in Docker from the host
-CLI; it does not require the Compose harness container.
+This config targets `demo/target-service` and runs checks in Docker.
 
 For other projects, `harness.example.toml` and `harness.target_service.toml` show the available trusted configurations. Edit a trusted config to set the source repository, recorded start commit, task, writable paths, acceptance directory, checks, model, and limits.
 
@@ -49,6 +48,10 @@ Project configs define the source and Git baseline, writable paths, task and acc
 ## Commands & options (CLI)
 
 Usage: `./coding-harness <COMMAND> [options]`
+
+To run the CLI on the host and execute checks locally, use
+`uv run coding-harness ... --backend process`. The trusted config must enable
+this backend with `allow_local_process = true`.
 
 ### Commands
 
@@ -92,7 +95,7 @@ phase limits. If `--task` is omitted, the task from the TOML config is used.
 For example:
 
 ```bash
-uv run coding-harness run \
+./coding-harness run \
   --config harness.target_service.toml \
   --mode read-only \
   --tools git_status,search_files,find_symbols,module_dependencies,read_file
@@ -154,7 +157,7 @@ Checkpoints retain budgets. Resume verifies config, commit, permissions, and
 workspace fingerprints; mismatches and uncertain actions pause without replay.
 A lock prevents concurrent resumes.
 
-## DEMO task
+## Demo run (without ollama)
 
 The checked-in Cosmic Python demo uses the pinned repository commit `17215904806967ee80a71ce0c6f771932382ed0f`. Its acceptance check covers non-positive allocation quantities and preservation of existing service behavior. The model's write allowlist is limited to `services.py` and `model.py`; acceptance and quality/build checks live outside the disposable source copy.
 
@@ -172,7 +175,7 @@ docker compose up -d --build
   --scripted demo/feature_scripted.jsonl
 ```
 
-For a live target-service task, use `uv run coding-harness run --config harness.target_service.toml`; its checks run in Docker. The short walkthrough is in [docs/demo-script.md](docs/demo-script.md); architecture and checkpoint details are in [docs/architecture.md](docs/architecture.md).
+For a live target-service task, use `./coding-harness run --config harness.target_service.toml`; its checks run in Docker. The short walkthrough is in [docs/demo-script.md](docs/demo-script.md); architecture and checkpoint details are in [docs/architecture.md](docs/architecture.md).
 
 ## Components
 
