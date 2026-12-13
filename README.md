@@ -28,10 +28,10 @@ ollama serve
 Then run the task from the project root:
 
 ```bash
-uv run coding-harness check-config 
+uv run coding-harness check-config \
   --config harness.target_service.toml
 
-uv run coding-harness run 
+uv run coding-harness run \
   --config harness.target_service.toml
 ```
 
@@ -121,7 +121,7 @@ Available tools:
 ## Sessions, cancellation, and resume
 
 ```bash
-./coding-harness start --registry projects.toml --project cosmic-python-demo
+./coding-harness start --project cosmic-python-demo
 ```
 
 List all sessions in a table with session ID, config filename, and save time
@@ -147,7 +147,7 @@ select a different session store.
 Resume an incomplete session with:
 
 ```bash
-./coding-harness resume "$SESSION_ID" --registry projects.toml
+./coding-harness resume "$SESSION_ID"
 ```
 
 Checkpoints retain budgets. Resume verifies config, commit, permissions, and
