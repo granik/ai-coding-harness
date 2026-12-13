@@ -181,9 +181,6 @@ coverage. The full tool arguments and check output remain in the trace and final
 report, so prompt compaction does not remove audit evidence.
 
 Docker is the intended execution boundary. The process backend retains timeout,
-resource, process-group, and output controls but is only a compatibility mode
-for reviewed local repositories. This environment's Docker daemon was not
-running, so the checked-in Stage 2 demo config uses the process fallback only
-for the pinned public Cosmic Python checkout. Switch that config to Docker for
-a contained demonstration when the daemon is available.
+resource, process-group, and output controls for internal testing and trusted
+integrations, but it does not provide Docker filesystem or network isolation.
 

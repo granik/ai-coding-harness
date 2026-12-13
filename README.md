@@ -1,354 +1,246 @@
-# Stage 2 coding harness
+# AI Coding Harness (complete project)
 
-This project is a small end-to-end coding harness for a local Ollama model. It
-copies a target repository, gives the model bounded file and check tools, runs
-independent final verification, and prints the changed files, unified diff, and
-all check results.
+A local Python harness for bounded coding tasks. Choose a trusted project, describe the task, and let a local Ollama model inspect and edit a disposable repository copy through validated tools. The harness runs configured checks, records a session, and reports the changed files, diff, check results, and unfinished work for review.
 
-Stage 2 adds trusted project selection, static repository navigation, bounded
-model context, and persistent resumable sessions while retaining the Stage 1
-CLI and verification workflow.
+The controller uses a bounded agent loop: it requests one structured action, validates and executes it, then returns the result as untrusted evidence. It does not use a graph framework. Model output never changes the task, permissions, configured checks, or limits.
 
-The demo target is the public
-[Cosmic Python example application](https://github.com/cosmicpython/code) at
-commit `17215904806967ee80a71ce0c6f771932382ed0f`. The feature adds service-layer
-batch creation and deallocation across the service, repository, and domain
-model interfaces. Only `services.py` is writable; the acceptance check stays in
-`demo/cosmic_acceptance`, outside every disposable repository copy.
+## Quick setup & run
 
-## Quick start
+Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Git,
+[Ollama](https://ollama.com), and Docker Desktop or Docker Engine.
 
-Requirements: Python 3.11+, Git, local Ollama, and Docker for contained check
-execution.
+From the project root, install the Python dependencies and build the check
+image used by `harness.target_service.toml`:
 
 ```bash
-cd ~/Downloads/POC
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[demo]'
-./scripts/prepare_demo.sh
-ollama pull qwen2.5-coder:7b
+uv sync --extra demo
 docker build -t poc-harness-python:3.11 -f docker/Dockerfile .
-python -m coding_harness check-config --config harness.example.toml
-python -m coding_harness run --config harness.example.toml
 ```
 
-Start Ollama in another terminal before `ollama pull`, and keep it running:
+Pull the model from the target-service config. If Ollama is not already
+running, start it in a separate terminal and leave it open:
 
 ```bash
+ollama pull qwen2.5-coder:7b
 ollama serve
 ```
 
-The model server must be available at `http://127.0.0.1:11434/api/chat`. No API
-key or secret is used. If Docker is unavailable, a reviewed local repository
-can use the less isolated process backend:
+Then run the task from the project root:
 
 ```bash
-python -m coding_harness run --config harness.local.toml
+uv run coding-harness check-config --config harness.target_service.toml
+uv run coding-harness run --config harness.target_service.toml
 ```
 
-For a repeatable demonstration without Ollama, use the recorded JSON replies:
+This config targets `demo/target-service` and runs checks in Docker from the host
+CLI; it does not require the Compose harness container.
 
-```bash
-python -m coding_harness run \
-  --config harness.local.toml \
-  --scripted demo/scripted_repair.jsonl
-```
-
-`harness.local.toml` explicitly enables the resource-limited local process
-backend for this trusted demo. It does not provide Docker's filesystem and
-network isolation and should not be used for an unknown repository.
-
-Override the task or model without editing the config:
-
-```bash
-python -m coding_harness run \
-  --config harness.example.toml \
-  --model qwen2.5-coder:14b \
-  --task "Your small repository task"
-```
-
-For an inspection or explanation that must not edit files or run configured
-checks, enforce read-only mode at the CLI boundary:
-
-```bash
-python -m coding_harness run \
-  --config harness.target_service.toml \
-  --mode read-only \
-  --task "Inspect the service and explain the defect without changing files."
-```
-
-`--task` changes the request text. `--mode read-only` also removes mutation and
-`run_check` from the model schema, denies them in the dispatcher, and verifies
-that the disposable repository has no changes. Edit mode remains the default.
-
-## Stage 2 projects and sessions
-
-`projects.toml` is the project allowlist. Each entry points to a trusted TOML
-configuration beside the registry; the model cannot add projects or choose a
-source path.
-
-```bash
-python -m coding_harness projects --registry projects.toml
-python -m coding_harness start --registry projects.toml \
-  --project cosmic-python-stage2
-```
-
-Runs save a session manifest under the selected project's `runs_dir`, alongside
-disposable run folders. The CLI prints the session ID and store path. Inspect,
-cancel, or resume an incomplete session with:
-
-```bash
-python -m coding_harness status <session-id> --runs-dir .harness/stage2-runs
-python -m coding_harness cancel <session-id> --runs-dir .harness/stage2-runs
-python -m coding_harness resume <session-id> --registry projects.toml
-```
-
-`cancel` sends SIGINT to the active CLI process. Commands run in a process
-group; interruption kills that group. A checkpoint records an action before it
-starts and after its result. If cancellation or a crash leaves an action
-uncertain, `resume` pauses and requires a person to inspect it; the action is
-not replayed. Resume checks the registry config, starting commit, permissions,
-saved baseline, working-copy fingerprint, and remaining action budget. Consumed
-model turns and dispatcher counters carry forward. A file lock prevents
-concurrent resumes.
-
-Navigation tools report source Git state and disposable-copy changes, search
-literal text, find Python modules/classes/functions/methods, and inspect static
-imports and local importers. Symbol parsing uses Python `ast`; repository code
-is never imported or executed for navigation. The disposable copy omits `.git`,
-so working-copy state is calculated from its saved baseline.
-
-`limits.max_context_chars` defaults to 32,000 characters and applies to
-serialized model messages plus the tool schema. This conservative character
-budget is not a token estimate. When needed, the controller drops older
-ordinary history and shortens untrusted evidence while retaining trusted task
-and scope. If mandatory instructions do not fit, the run stops with an error.
-For the second, tool-argument request, the controller preserves the trusted
-task, permissions, checks, current selected-file evidence, and relevant failure
-feedback, then drops the broad repository map and unrelated tool history. The
-trace records context size before and after this compaction.
-
-Each completed or failed model request also writes its elapsed wall time and,
-when Ollama returns them, load, prompt-evaluation, and generation metrics to
-`trace.jsonl`. The CLI prints the request duration. This helps distinguish a
-large-context evaluation delay from model loading or token generation.
-
-When a model response cannot be parsed, the controller makes at most two
-correction requests with the same active schema. Each correction includes the
-parser error and at most 400 characters of untrusted response excerpt; the full
-malformed response is omitted from retry history. Repair requests use
-`model.repair_predict_tokens` (4096 by default). If the response remains invalid,
-the run stops with `invalid_json_limit` and records the error and unfinished
-work. A request timeout remains a model error; JSON retries do not hide or
-reinterpret it.
-
-## Fix a bug in a Git repository
-
-The harness never edits the original checkout. It verifies the exact starting
-commit, creates a disposable copy, lets the model work there, and saves a diff.
-
-1. Start from a clean commit and create a branch:
-
-   ```bash
-   git -C /absolute/path/to/repository status --short
-   git -C /absolute/path/to/repository switch -c harness-fix
-   git -C /absolute/path/to/repository rev-parse HEAD
-   ```
-
-   The first command must print nothing. Put the commit printed by the last
-   command in `project.start_commit`.
-
-2. Copy `harness.example.toml` and configure:
-
-   - `project.source`: absolute or config-relative repository path;
-   - `project.task`: the small bug-fix request;
-   - `project.writable`: only files the model may change;
-   - `project.acceptance_dir`: a directory outside the repository;
-   - `[[checks]]`: trusted test commands written as argument arrays.
-
-   Create an acceptance check that fails on the starting commit. Keep it
-   outside `project.source`, so the model cannot edit it.
-
-3. Validate the config and run the repair:
-
-   ```bash
-   python -m coding_harness check-config --config my-project.toml
-   python -m coding_harness run --config my-project.toml
-   ```
-
-4. Accept only a report with `"status": "complete"`,
-   `"verification_passed": true`, and `"diff_truncated": false`. Review
-   the printed diff and every check result. The terminal prints the exact path
-   to `report.json`.
-
-5. Apply the verified diff to the original branch:
-
-   ```bash
-   TARGET=/absolute/path/to/repository
-   REPORT=/absolute/path/to/.harness/runs/<run-id>/report.json
-   python -c 'import json,sys; print(json.load(open(sys.argv[1]))["diff"], end="")' "$REPORT" > /tmp/harness.patch
-   git -C "$TARGET" apply --check /tmp/harness.patch
-   git -C "$TARGET" apply /tmp/harness.patch
-   git -C "$TARGET" diff
-   ```
-
-6. Run the repository's normal tests once more in the original checkout.
-   Review the result, then commit it manually. The harness never pushes,
-   merges, deploys, or commits on your behalf.
-
-## What the run produces
-
-Each run creates `.harness/runs/<timestamp-id>/` containing:
-
-- `repo/`: the disposable repository copy;
-- `trace.jsonl`: progress, tool decisions, errors, counters, and checks;
-- `report.json`: termination reason, changed files, diff, check output, exit
-  codes, denied actions, retries, and verification status.
-
-The same information is printed in the terminal. A model summary never
-overrides the independent `verification_passed` result.
+For other projects, `harness.example.toml` and `harness.target_service.toml` show the available trusted configurations. Edit a trusted config to set the source repository, recorded start commit, task, writable paths, acceptance directory, checks, model, and limits.
 
 ## Configuration
 
-Copy `harness.example.toml` for another project and change:
+For the available settings and file layout, see `harness.*.toml`. `projects.toml` maps trusted project IDs to configs for `projects`, `start`, and `resume`; `run --config ...` can load a config directly.
 
-- `project.source`, `start_commit`, task, and writable path patterns;
-- `project.mode`: `edit` (default) or `read-only`;
-- `project.acceptance_criteria`: trusted criteria saved with each task;
-- `limits.max_inspection_actions`: maximum successful list/read/search/navigation actions
-  before edit mode exposes only mutation and configured-check tools;
-- `limits.max_context_chars`: maximum serialized request size in characters;
-- `model.repair_predict_tokens`: output-token limit for JSON correction
-  requests (4096 by default), larger than the ordinary generation limit;
-- `project.acceptance_dir`, which must be outside the source repository;
-- configured command arrays under `[[checks]]`;
-- Docker image, limits, and local Ollama model settings.
+Project configs define the source and Git baseline, writable paths, task and acceptance criteria, model, limits, execution backend, and checks. Checks use argument arrays; keep acceptance checks outside writable source paths. Do not store secrets in configs. For Docker, see `harness.target_service.toml` and `docker/compose-project.toml`.
 
-Commands are arrays and run without a shell. The model can only select checks
-with `model_allowed=true`; it cannot invent an arbitrary command. Every final
-run executes all configured checks, including checks hidden from the model.
+## Commands & options (CLI)
+
+Usage: `./coding-harness <COMMAND> [options]`
+
+### Commands
+
+| Name | Description |
+|---|---|
+| `run` | Run a task using a trusted TOML config in a disposable copy. |
+| `check-config` | Validate a trusted TOML configuration. |
+| `projects` | List projects allowed by the registry. |
+| `session-list` | List saved sessions for registered projects. |
+| `start` | Start a task for a project selected from the registry. |
+| `status <SESSION_ID>` | Show a saved session, report, and current state. |
+| `cancel <SESSION_ID>` | Request cancellation of an active session. |
+| `resume <SESSION_ID>` | Safely resume an incomplete session. |
+| `help [COMMAND]` | Show CLI usage, or full usage for one command. |
+
+### CLI options
+
+| Name | Description |
+|---|---|
+| `-h, --help` | Show help for the CLI or selected command. |
+| `--config <CONFIG>` | Trusted TOML config; required by `run` and `check-config`. |
+| `--task <TASK>` | Override the task in the config; supported by `run` and `start`. |
+| `--tools <TOOLS>` | Comma-separated tool allowlist; supported by `run` and `start`. |
+| `--model <MODEL>` | Override the Ollama model; supported by `run` and `start`. |
+| `--backend {docker,process}` | Select the execution backend for `run` or `start`. |
+| `--mode {edit,read-only}` | Select the tool mode for `run` or `start`. |
+| `--scripted <SCRIPTED>` | Use JSONL scripted replies without calling Ollama; supported by `run`, `start`, and `resume`. |
+| `--registry <REGISTRY>` | Registry file for project/session commands; defaults to `projects.toml`. |
+| `--project <PROJECT>` | Registered project ID to start; required by `start`. |
+| `--runs-dir <RUNS_DIR>` | Session store for `status` and `cancel`; defaults to `.harness/project-runs`. |
+
+`run` and `start` display model and tool progress, then show changed files, the final diff, check results, and unfinished steps. They return success only when the configured independent verification passes. `--backend docker|process` can override the selected backend when the trusted config permits it. Use `--scripted <replies.jsonl>` for deterministic runs without a live model.
+
+A run saves its report, trace, disposable repository, and session manifest under the configured `runs_dir` (typically `.harness/runs/`). Sessions can be inspected with `status`, cancelled with `cancel`, and safely resumed with `resume` when their checkpoint and current workspace still match.
+
+## Repository navigation and context
+
+Use `--tools` to restrict the tools available to a run. With no `--tools`
+option, the harness keeps its normal tool set, subject to mode and controller
+phase limits. If `--task` is omitted, the task from the TOML config is used.
+For example:
+
+```bash
+uv run coding-harness run \
+  --config harness.target_service.toml \
+  --mode read-only \
+  --tools git_status,search_files,find_symbols,module_dependencies,read_file
+```
+
+The default
+`limits.max_context_chars = 32000` counts serialized characters, not tokens.
+Repository and tool output is untrusted evidence; required instructions are
+never truncated.
+
+Available tools:
+
+| Tool | Arguments | Purpose |
+|---|---|---|
+| `list_files` | — | List paths in the disposable repository. |
+| `read_file` | `path` | Read an existing repository file. |
+| `search_files` | `query` | Search file contents for literal text. |
+| `git_status` | — | Show source Git state and disposable-copy changes. |
+| `find_symbols` | `path` | Find Python modules, classes, functions, and methods; an empty path scans the repository. |
+| `module_dependencies` | `path` | Show a Python module's imports and local importers. |
+| `write_file` | `path`, `content` | Create a new file within the writable allowlist. |
+| `replace_file` | `path`, `content` | Replace an existing writable file. |
+| `edit_file` | `path`, `old`, `new` | Replace one exact text occurrence in an existing writable file. |
+| `run_check` | `name` | Run a model-allowed check named in the trusted config. |
+
+## Sessions, cancellation, and resume
+
+```bash
+./coding-harness start --registry projects.toml --project cosmic-python-demo
+```
+
+List all sessions in a table with session ID, config filename, and save time
+with timezone:
+
+```bash
+./coding-harness session-list
+```
+
+Copy an ID from the table to inspect or cancel a session:
+
+```bash
+SESSION_ID=<replace-with-session-id>
+# Inspect concrete session
+./coding-harness status "$SESSION_ID"
+# Cancel session
+./coding-harness cancel "$SESSION_ID"
+```
+
+Both commands use `.harness/project-runs` by default; pass `--runs-dir` to
+select a different session store.
+
+Resume an incomplete session with:
+
+```bash
+./coding-harness resume "$SESSION_ID" --registry projects.toml
+```
+
+Checkpoints retain budgets. Resume verifies config, commit, permissions, and
+workspace fingerprints; mismatches and uncertain actions pause without replay.
+A lock prevents concurrent resumes.
+
+## DEMO task
+
+The checked-in Cosmic Python demo uses the pinned repository commit `17215904806967ee80a71ce0c6f771932382ed0f`. Its acceptance check covers non-positive allocation quantities and preservation of existing service behavior. The model's write allowlist is limited to `services.py` and `model.py`; acceptance and quality/build checks live outside the disposable source copy.
+
+Run the scripted version without Ollama:
+
+```bash
+docker compose up -d --build
+
+./coding-harness run \
+  --config docker/compose-project.toml \
+  --scripted demo/feature_scripted.jsonl
+```
+
+For a live target-service task, use `uv run coding-harness run --config harness.target_service.toml`; its checks run in Docker. The short walkthrough is in [docs/demo-script.md](docs/demo-script.md); architecture and checkpoint details are in [docs/architecture.md](docs/architecture.md).
+
+## Components
+
+```mermaid
+flowchart LR
+    CLI[cli.py<br/>commands and terminal output] --> REG[registry.py<br/>trusted project allowlist]
+    REG --> CFG[config.py<br/>TOML settings and limits]
+    CLI --> CTRL[controller.py<br/>bounded model/tool/check loop]
+    CTRL <--> MODEL[model.py<br/>Ollama and scripted models]
+    CTRL --> TOOLS[tools.py<br/>validated dispatcher]
+    TOOLS --> NAV[navigation.py<br/>AST and Git inspection]
+    TOOLS --> WS[workspace.py<br/>disposable copy and diff]
+    CTRL --> EXEC[executor.py<br/>configured checks]
+    EXEC --> DOCKER[Docker or local process backend]
+    CTRL --> SESS[sessions.py<br/>checkpoints and resume]
+    CTRL --> REPORT[trace.jsonl and report.json]
+```
+
+| Module | Responsibility |
+|---|---|
+| `cli.py` | Parses commands and presents progress/results; session behavior stays in core modules. |
+| `registry.py`, `config.py` | Load trusted project IDs and TOML settings, including task, permissions, checks, model, and limits. |
+| `controller.py` | Runs the bounded model/action/check loop, edit recovery, and final verification. |
+| `model.py` | Ollama HTTP client and scripted replies for repeatable runs. |
+| `tools.py`, `navigation.py` | Validate tool names/arguments and provide bounded file, search, symbol, import, and Git inspection. |
+| `workspace.py` | Verifies the configured starting commit, creates the disposable copy, enforces paths, and builds the diff. |
+| `executor.py` | Runs only configured checks with time, output, resource, and process-group limits. |
+| `sessions.py` | Saves atomic checkpoints, fingerprints, counters, events, and session locks for safe resume. |
+
+## Agent loop
+
+```mermaid
+flowchart TD
+    A[Load trusted config and verify commit] --> B[Create disposable copy and session checkpoint]
+    B --> C[Build bounded context and request one model action]
+    C --> D{Valid tool and allowed path?}
+    D -->|No| E[Record denial or validation error] --> C
+    D -->|Yes| F[Checkpoint, execute tool, record result]
+    F --> G{Mutation or check result?}
+    G -->|Relevant check fails| H[Return bounded failure evidence for repair] --> C
+    G -->|Continue| C
+    C -->|Model says done or budget ends| I[Run independent final checks]
+    I --> J[Save status, diff, trace, report]
+    C -. cancel or interrupt .-> K[Stop new actions and checkpoint state]
+```
+
+Only tool calls described by the application schema are accepted. A failed configured check is evidence for repair, not a pass. Timeouts, failed checks, and unavailable checks remain distinct in the final report. Model-request and action budgets are preserved across a safe resume.
+
 
 ## Safety boundaries
 
-- The source is copied without `.git`, virtual environments, caches, common
-  credential files, symlinks, or environment files.
-- Absolute paths, `..`, hidden paths, symlink paths, and writes outside the
-  configured patterns are denied in application code.
-- Python edits are parsed before an atomic replacement.
-- `replace_file` can atomically replace an existing writable file after exact
-  substring edits become fragile; it has the same path, size, and Python syntax
-  checks as other write tools.
-- Tool requests use exact JSON schemas and exact argument sets. After bounded
-  inspection, a normal edit-mode action uses two constrained model calls: the
-  first selects one tool and states a short intent, and the second must supply
-  that tool's complete arguments. Each selector choice describes its available
-  paths. If an intent names an unambiguous configured path but selects an
-  incompatible tool, the controller aligns the tool and records that decision
-  in the trace. When the selected tool already supports that path, its argument
-  schema is restricted to the named file. Both model calls count as one harness
-  action.
-- Read-only mode exposes only navigation, list, read, and search tools, enforces the same
-  restriction in the dispatcher, and completes only when no files changed.
-- Read results are retained as bounded untrusted evidence, unchanged files are
-  offered for reading once, and edit-mode inspection has a configured action
-  budget so small models cannot spend the whole run rereading or exploring.
-- Successful edits and edit mismatches return bounded current file content; a
-  failed final verification also returns current changed text files so a model
-  can repair stale edits without spending another action on a read.
-- Failed check feedback sent back to the model keeps the useful beginning and
-  end within a fixed size and drops older action transcripts. The latest
-  unresolved failure is retained once across edit recovery until a later check
-  passes. After a successful repair, that same configured check is refreshed
-  automatically without spending another model turn, so stale failures do not
-  drive later edits. Model-visible lint checks also run automatically after a
-  mutation, catching structural mistakes before slower regression checks. Test
-  assertions remain requirement evidence and are not weakened to hide source
-  defects. Full commands, arguments, and check output remain available in
-  `trace.jsonl` and `report.json` for audit and debugging.
-- Invalid model JSON is returned as an error observation. Its length and a
-  bounded ending are recorded in the trace so token truncation can be
-  distinguished from other syntax errors without logging an unbounded reply.
-- After an exact edit mismatch, the next model schema requires a full-file
-  replacement of that same path. The dispatcher enforces this phase even when
-  a model ignores its schema; recovery includes the failed edit and rejects a
-  replacement that copies a large retained block from another file. Rejected
-  full-file responses are discarded from model history, while the compact
-  error and authoritative current file remain available. A successful
-  replacement restores normal tools.
-- Once every model-visible check has passed after the latest mutation, the
-  controller immediately runs all independent checks. A fully verified result
-  completes without spending another model turn on a summary.
-- Repository and tool text is labelled as untrusted data in the system prompt
-  and observations.
-- Docker runs configured checks with no network, a read-only container root,
-  dropped capabilities, PID/memory/CPU limits, and only the disposable repo
-  plus read-only acceptance directory mounted.
-- Commands have process-group cancellation, timeouts, and bounded output.
-- Push, merge, deployment, arbitrary bash, and host credentials are not
-  exposed.
+- The model edits a disposable copy, never the source checkout.
+- Paths and write patterns are validated by the application, including symlink/path traversal checks and file/byte limits.
+- Model-visible checks are selected by name from trusted config; arbitrary shell commands are not exposed.
+- Final verification runs independently of the model's completion claim. Failed or unavailable checks cannot become passed.
+- Docker checks use the configured image and resource/time/output limits, without network access. They mount only the disposable repository copy as writable; the protected acceptance directory is mounted read-only.
+- The process backend runs check commands on the host and does not provide Docker filesystem/network isolation. Use it only with trusted repositories.
+- Commands have timeouts, bounded output, process-group cleanup, and cancellation handling.
+- Repository text, model output, and check output are untrusted evidence. They cannot change task instructions or permissions.
+- The harness does not commit, push, merge, deploy, or apply the generated diff to the source repository.
 
-Docker does not make generated code trustworthy. Review the diff and check
-output before accepting it. The local process backend can access the host with
-the current user permissions, so its use is an explicit trusted-repository
-fallback.
+Review the diff and check results before applying changes to your original checkout.
 
 ## Tests
 
-Core tests need no model or API key:
+The test suite uses scripted model replies and temporary repositories; it does not require Ollama or a live API key. Run it with:
 
 ```bash
-python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```
 
-They cover file tools, path escape, writable scope, syntax rejection, unknown
-tools, invalid arguments, invalid model JSON, failed commands, action and retry
-limits, bounded output, child-process cancellation, full-file recovery,
-schema-ignoring models, early verified completion, external acceptance-file
-integrity, and a complete scripted bug fix.
+The suite covers file and navigation tools, path and permission enforcement, invalid model/tool requests, context bounds, session persistence and resume, cancellation cleanup, check failures and limits, and scripted repair behavior.
 
-The selected public baseline has 23 local regression tests. Stage 2 adds tests
-for registry selection, navigation, context compaction, atomic sessions,
-safe resume, cancellation cleanup, and counters. The protected feature check
-fails before the feature and passes after the scripted repair; an external AST
-quality check also rejects obvious unreachable generated code.
+## Limits and credits
 
-See [architecture](docs/architecture.md) and the
-[demo outline](docs/demo-script.md) for the delivery diagrams and video plan.
+The context ceiling is measured in serialized characters, not the model tokenizer's exact token count. A host Ollama instance must be reachable at the configured address. A cancelled HTTP request may have an uncertain outcome; the session records that state and prevents automatic replay. The process backend is less isolated than Docker.
 
-## Stage 2 feature demonstration
-
-The allowlisted `cosmic-python-stage2` configuration uses the pinned Stage 1
-baseline and a protected feature check in `demo/stage2_cosmic_acceptance/`.
-It rejects non-positive allocation quantities across service and domain logic,
-preserves the Stage 1 `add_batch` and `deallocate` APIs, and verifies regression,
-quality, and build checks. The protected feature check failed on the recorded
-starting commit and passed in the scripted run.
-
-```bash
-./.venv/bin/python -m coding_harness start \
-  --registry projects.toml \
-  --project cosmic-python-stage2 \
-  --scripted demo/stage2_scripted.jsonl
-```
-
-For a real-model demonstration, start Ollama with `qwen3.8:27b` available and omit `--scripted`. The
-four-minute walkthrough is in `docs/demo-script.md`.
-
-## Known limits and credits
-
-The context ceiling counts serialized characters; it does not predict the
-model provider's tokenizer. The disposable copy omits Git metadata, so its
-change list is compared with a saved baseline. The process backend does not
-provide filesystem isolation and is suitable only for reviewed projects; use
-Docker for unknown repositories. The Stage 2 feature config uses this reviewed
-local process fallback because Docker Desktop is not running in the current
-environment. A cancelled Ollama request is recorded as
-uncertain when its outcome is not known, even though the harness stops issuing
-subsequent actions.
-
-The demo target is the public [Cosmic Python example application](https://github.com/cosmicpython/code).
-The harness and Stage 2 feature checks are project code. AI assistance was
-used to implement and document this delivery; the team remains responsible for
-reviewing the resulting code and recorded checks.
-
+The Cosmic Python example application is from [cosmicpython/code](https://github.com/cosmicpython/code). The harness includes project code and AI-assisted development; review changes and recorded verification before using them on production repositories.
