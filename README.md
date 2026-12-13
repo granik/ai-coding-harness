@@ -4,17 +4,17 @@ A local Python harness for bounded coding tasks. Choose a trusted project, descr
 
 The controller uses a bounded agent loop: it requests one structured action, validates and executes it, then returns the result as untrusted evidence. It does not use a graph framework. Model output never changes the task, permissions, configured checks, or limits.
 
-## Quick setup & run
-
 Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Git,
 [Ollama](https://ollama.com), and Docker Desktop or Docker Engine.
+
+## Quick start
 
 From the project root, install the Python dependencies and build the check
 image used by `harness.target_service.toml`:
 
 ```bash
-uv sync --extra demo
-docker build -t poc-harness-python:3.11 -f docker/Dockerfile .
+uv sync
+docker compose up -d --build
 ```
 
 Pull the model from the target-service config. If Ollama is not already
@@ -28,8 +28,11 @@ ollama serve
 Then run the task from the project root:
 
 ```bash
-uv run coding-harness check-config --config harness.target_service.toml
-uv run coding-harness run --config harness.target_service.toml
+uv run coding-harness check-config 
+  --config harness.target_service.toml
+
+uv run coding-harness run 
+  --config harness.target_service.toml
 ```
 
 This config targets `demo/target-service` and runs checks in Docker from the host
@@ -158,8 +161,12 @@ The checked-in Cosmic Python demo uses the pinned repository commit `17215904806
 Run the scripted version without Ollama:
 
 ```bash
-docker compose up -d --build
+uv sync --extra demo
 
+docker compose up -d --build
+```
+
+```bash
 ./coding-harness run \
   --config docker/compose-project.toml \
   --scripted demo/feature_scripted.jsonl
