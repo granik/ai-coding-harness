@@ -20,7 +20,7 @@ from coding_harness.config import (
 from coding_harness.cli import _action_outcome_is_uncertain, resume_command
 from coding_harness.controller import CodingHarness
 from coding_harness.executor import CheckRunner
-from coding_harness.model import ScriptedModel
+from coding_harness.model import OllamaModel, ScriptedModel
 from coding_harness.navigation import RepositoryNavigator
 from coding_harness.registry import ProjectRegistry
 from coding_harness.sessions import SessionError, SessionStore, tree_fingerprint
@@ -28,7 +28,7 @@ from coding_harness.tools import Dispatcher
 from coding_harness.workspace import DisposableWorkspace
 
 
-class Stage2Tests(unittest.TestCase):
+class SessionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -72,6 +72,17 @@ class Stage2Tests(unittest.TestCase):
         write_config(1_801)
         with self.assertRaises(ConfigError):
             load_config(config_path)
+
+    def test_compose_config_uses_host_ollama_endpoint(self):
+        config_path = Path(__file__).resolve().parents[1] / "docker" / "compose-project.toml"
+        config = load_config(config_path)
+        self.assertEqual(
+            config.model.endpoint,
+            "http://host.docker.internal:11434/api/chat",
+        )
+        self.assertEqual(config.execution.backend, "docker")
+        self.assertFalse(config.execution.allow_local_process)
+        OllamaModel(config.model)
 
     def _config(self, *, task="repair behavior"):
         return HarnessConfig(

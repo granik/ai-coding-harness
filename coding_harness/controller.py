@@ -306,6 +306,7 @@ class CodingHarness:
         initial_counts: dict | None = None,
         start_turn: int = 1,
         resume_context: list[dict] | None = None,
+        tool_allowlist: set[str] | None = None,
     ) -> None:
         self.config = config
         self.workspace = workspace
@@ -320,6 +321,7 @@ class CodingHarness:
         )
         self.start_turn = start_turn
         self.resume_context = resume_context or []
+        self.tool_allowlist = set(tool_allowlist) if tool_allowlist is not None else None
 
     def _workspace_fingerprint(self) -> str:
         """Fingerprint every visible file in the disposable repository."""
@@ -1019,12 +1021,12 @@ class CodingHarness:
         repair_required = False
         repair_mutated_since_failure = False
         inspection_history_compacted = False
-        base_allowed_tools = (
-            set(READ_ONLY_TOOLS)
-            if self.config.project.mode == "read-only"
-            else None
-        )
-        required_model_checks = set() if base_allowed_tools is not None else {
+        read_only_mode = self.config.project.mode == "read-only"
+        base_allowed_tools = set(READ_ONLY_TOOLS) if read_only_mode else None
+        required_model_checks = set() if (
+            read_only_mode
+            or (self.tool_allowlist is not None and "run_check" not in self.tool_allowlist)
+        ) else {
             check.name for check in self.config.checks if check.model_allowed
         }
         passed_model_checks: set[str] = set()
@@ -1057,6 +1059,12 @@ class CodingHarness:
                     phase_allowed_tools.discard("write_file")
                 if required_creation_path is not None:
                     phase_allowed_tools = {"write_file"}
+            if self.tool_allowlist is not None:
+                phase_allowed_tools = (
+                    set(self.tool_allowlist)
+                    if phase_allowed_tools is None
+                    else phase_allowed_tools & self.tool_allowlist
+                )
             if repair_required and not repair_mutated_since_failure:
                 phase_allowed_tools.discard("run_check")
             if inspection_complete and not inspection_history_compacted:

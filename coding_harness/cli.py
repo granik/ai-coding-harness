@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -10,14 +11,15 @@ from pathlib import Path
 import signal
 import sys
 import time
+import tomllib
 
 from .config import ConfigError, load_config
-from .controller import CodingHarness, _task_steps
+from .controller import CodingHarness, READ_ONLY_TOOLS, _task_steps
 from .executor import CheckRunner
 from .model import ModelError, OllamaModel, ScriptedModel
 from .registry import ProjectRegistry
 from .sessions import SessionError, SessionStore, tree_fingerprint
-from .tools import Dispatcher
+from .tools import Dispatcher, TOOL_SPECS
 from .workspace import DisposableWorkspace, WorkspaceError
 
 
@@ -66,12 +68,18 @@ class ConsoleReporter:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Local coding harness")
+    parser = argparse.ArgumentParser(
+        prog="coding-harness", description="Local coding harness"
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run = subparsers.add_parser("run", help="run a coding task in a disposable copy")
     run.add_argument("--config", required=True, help="trusted TOML configuration")
     run.add_argument("--task", help="override the configured task")
+    run.add_argument(
+        "--tools",
+        help="comma-separated tool allowlist; omitted keeps all mode-permitted tools",
+    )
     run.add_argument("--model", help="override the Ollama model name")
     run.add_argument("--backend", choices=("docker", "process"))
     run.add_argument(
@@ -90,10 +98,16 @@ def build_parser() -> argparse.ArgumentParser:
     projects = subparsers.add_parser("projects", help="list explicitly allowed projects")
     projects.add_argument("--registry", default="projects.toml")
 
+    session_list = subparsers.add_parser(
+        "session-list", help="list saved sessions for registered projects"
+    )
+    session_list.add_argument("--registry", default="projects.toml")
+
     start = subparsers.add_parser("start", help="start a task for an allowed project")
     start.add_argument("--registry", default="projects.toml")
     start.add_argument("--project", required=True)
     start.add_argument("--task")
+    start.add_argument("--tools")
     start.add_argument("--model")
     start.add_argument("--backend", choices=("docker", "process"))
     start.add_argument("--mode", choices=("edit", "read-only"))
@@ -101,17 +115,106 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = subparsers.add_parser("status", help="show a saved session")
     status.add_argument("session_id")
-    status.add_argument("--runs-dir", required=True)
+    status.add_argument("--runs-dir", default=".harness/project-runs")
 
     cancel = subparsers.add_parser("cancel", help="interrupt an active session")
     cancel.add_argument("session_id")
-    cancel.add_argument("--runs-dir", required=True)
+    cancel.add_argument("--runs-dir", default=".harness/project-runs")
 
     resume = subparsers.add_parser("resume", help="resume a safe saved session")
     resume.add_argument("session_id")
     resume.add_argument("--registry", default="projects.toml")
     resume.add_argument("--scripted")
+
+    help_command = subparsers.add_parser(
+        "help", help="show commands and their available options"
+    )
+    help_command.add_argument("command_name", nargs="?", help="show help for one command")
     return parser
+
+
+def print_cli_help(parser: argparse.ArgumentParser, command_name: str | None = None) -> None:
+    if command_name:
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                command_parser = action.choices.get(command_name)
+                if command_parser is None:
+                    parser.error(f"unknown command for help: {command_name}")
+                command_parser.print_help()
+                return
+
+    subparsers_action = next(
+        action for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    option_rows: dict[tuple[str, ...], dict] = {
+        ("-h", "--help"): {
+            "metavar": "",
+            "commands": set(subparsers_action.choices),
+            "required": set(),
+            "help": "show this help message and exit",
+        }
+    }
+    command_summaries = {
+        choice.dest: choice.help for choice in subparsers_action._choices_actions
+    }
+    command_positionals: dict[str, list[str]] = {}
+    for name, command_parser in subparsers_action.choices.items():
+        command_positionals[name] = []
+        for action in command_parser._actions:
+            if not action.option_strings:
+                if isinstance(action, argparse._SubParsersAction):
+                    continue
+                metavar = action.metavar or action.dest
+                if action.nargs == "?":
+                    metavar = f"[{metavar}]"
+                else:
+                    metavar = f"<{metavar}>"
+                command_positionals[name].append(metavar)
+                continue
+            if "-h" in action.option_strings or "--help" in action.option_strings:
+                continue
+            key = tuple(action.option_strings)
+            if action.choices:
+                value = "{" + ",".join(str(item) for item in action.choices) + "}"
+            elif action.nargs == 0:
+                value = ""
+            else:
+                value = str(action.metavar or action.dest.upper())
+            row = option_rows.setdefault(
+                key, {"metavar": value, "commands": set(), "required": set(), "help": ""}
+            )
+            row["commands"].add(name)
+            if action.required:
+                row["required"].add(name)
+            if action.help and not row["help"]:
+                row["help"] = action.help
+
+    print("Usage: coding-harness <command> [options]")
+    print("\nCommands:")
+    for name in subparsers_action.choices:
+        positionals = (
+            " " + " ".join(command_positionals[name])
+            if command_positionals[name]
+            else ""
+        )
+        signature = f"{name}{positionals}"
+        summary = command_summaries.get(name, "")
+        print(f"  {signature:<38} {summary}")
+
+    print("\nOptions:")
+    for option_strings, row in option_rows.items():
+        invocation = ", ".join(option_strings)
+        if row["metavar"]:
+            invocation += f" {row['metavar']}"
+        commands = ", ".join(sorted(row["commands"]))
+        required = (
+            f"; required for: {', '.join(sorted(row['required']))}"
+            if row["required"] else ""
+        )
+        description = f"  {invocation:<34} {row['help']} ({commands}{required})"
+        print(description.rstrip())
+    print("\nUse 'coding-harness help COMMAND' for one command's full usage.")
 
 
 def _print_report(report: dict, report_path: Path) -> None:
@@ -147,8 +250,30 @@ def _action_outcome_is_uncertain(event: dict) -> bool:
     return False
 
 
+def _parse_tool_allowlist(value: str | None, *, mode: str) -> set[str] | None:
+    if value is None:
+        return None
+    names = [name.strip() for name in value.split(",")]
+    if not names or any(not name for name in names):
+        raise ConfigError("--tools must be a comma-separated list of tool names")
+    if len(set(names)) != len(names):
+        raise ConfigError("--tools must not contain duplicate names")
+    unknown = set(names) - set(TOOL_SPECS)
+    if unknown:
+        raise ConfigError("Unknown tools in --tools: " + ", ".join(sorted(unknown)))
+    if mode == "read-only":
+        forbidden = set(names) - READ_ONLY_TOOLS
+        if forbidden:
+            raise ConfigError(
+                "Read-only mode does not permit these tools: "
+                + ", ".join(sorted(forbidden))
+            )
+    return set(names)
+
+
 def _run_session(config, *, scripted: str | None = None, session: dict | None = None,
-                 store: SessionStore | None = None, workspace=None) -> tuple[int, dict]:
+                 store: SessionStore | None = None, workspace=None,
+                 tool_allowlist: set[str] | None = None) -> tuple[int, dict]:
     config = config
     if session is None:
         session_id = store.create_id()
@@ -173,6 +298,7 @@ def _run_session(config, *, scripted: str | None = None, session: dict | None = 
             "checks": [c.name for c in config.checks],
             "limits": vars(config.limits), "model": config.model.name,
             "backend": config.execution.backend, "mode": config.project.mode,
+            "tool_allowlist": sorted(tool_allowlist) if tool_allowlist is not None else None,
             "workspace": str(workspace.repo), "run_root": str(workspace.run_root),
             "workspace_fingerprint": tree_fingerprint(workspace.repo),
             "baseline_fingerprint": tree_fingerprint(workspace.run_root / "control" / "baseline"),
@@ -184,6 +310,8 @@ def _run_session(config, *, scripted: str | None = None, session: dict | None = 
         store.save(session)
     else:
         session_id = session["session_id"]
+        if tool_allowlist is None and session.get("tool_allowlist") is not None:
+            tool_allowlist = set(session["tool_allowlist"])
     DisposableWorkspace.verify_start_commit(
         config.project.source, config.project.start_commit
     )
@@ -290,6 +418,7 @@ def _run_session(config, *, scripted: str | None = None, session: dict | None = 
         initial_counts=session.get("counts"),
         start_turn=int(session.get("counts", {}).get("model_turns", 0)) + 1,
         resume_context=(session.get("event_log", []) + ([{"last_failure": session["last_failure"]}] if session.get("last_failure") else [])) if session.get("resumed") else None,
+        tool_allowlist=tool_allowlist,
     ).run()
     report_path = workspace.run_root / "report.json"
     report_path.write_text(
@@ -317,8 +446,11 @@ def run_command(args: argparse.Namespace) -> int:
     config = load_config(args.config).with_overrides(
         task=args.task, model=args.model, backend=args.backend, mode=args.mode
     )
+    tool_allowlist = _parse_tool_allowlist(args.tools, mode=config.project.mode)
     store = SessionStore(config.project.runs_dir)
-    code, _ = _run_session(config, scripted=args.scripted, store=store)
+    code, _ = _run_session(
+        config, scripted=args.scripted, store=store, tool_allowlist=tool_allowlist
+    )
     return code
 
 
@@ -326,8 +458,11 @@ def start_command(args: argparse.Namespace) -> int:
     registry = ProjectRegistry(args.registry)
     config = registry.select(args.project).with_overrides(
         task=args.task, model=args.model, backend=args.backend, mode=args.mode)
+    tool_allowlist = _parse_tool_allowlist(args.tools, mode=config.project.mode)
     store = SessionStore(config.project.runs_dir)
-    code, _ = _run_session(config, scripted=args.scripted, store=store)
+    code, _ = _run_session(
+        config, scripted=args.scripted, store=store, tool_allowlist=tool_allowlist
+    )
     return code
 
 
@@ -343,6 +478,73 @@ def session_command(args: argparse.Namespace) -> int:
             raise SessionError("Saved report path escaped the session run directory")
         print("\nFinal report:")
         print(resolved_report.read_text(encoding="utf-8"))
+    return 0
+
+
+def session_list_command(args: argparse.Namespace) -> int:
+    stores: dict[Path, SessionStore] = {}
+    registry = ProjectRegistry(args.registry)
+    for config_path in registry.projects.values():
+        try:
+            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            project = data.get("project", {})
+            raw_runs_dir = project.get("runs_dir", ".harness/runs")
+            if not isinstance(raw_runs_dir, str) or not raw_runs_dir:
+                raise ValueError("project.runs_dir must be a non-empty path")
+            runs_path = Path(raw_runs_dir).expanduser()
+            if not runs_path.is_absolute():
+                runs_path = config_path.parent / runs_path
+            runs_path = runs_path.resolve()
+        except (OSError, tomllib.TOMLDecodeError, AttributeError, ValueError) as error:
+            print(f"Warning: skipped config {config_path.name}: {error}", file=sys.stderr)
+            continue
+        if runs_path.is_dir():
+            store = SessionStore(runs_path)
+            stores[store.root] = store
+
+    rows: dict[str, tuple[str, str, float, str]] = {}
+    for store in stores.values():
+        for manifest_path in store.root.glob("*.json"):
+            session_id = manifest_path.stem
+            try:
+                session = store.load(session_id)
+            except SessionError as error:
+                print(
+                    f"Warning: skipped {manifest_path.name}: {error}",
+                    file=sys.stderr,
+                )
+                continue
+
+            config_path = session.get("config_path")
+            config_name = (
+                Path(config_path).name
+                if isinstance(config_path, str) and config_path
+                else str(session.get("project_id", "unknown"))
+            )
+            saved_at = session.get("updated_at", session.get("created_at"))
+            try:
+                timestamp = float(saved_at)
+                saved_text = datetime.fromtimestamp(timestamp).astimezone().strftime(
+                    "%Y-%m-%d %H:%M:%S %Z"
+                )
+            except (TypeError, ValueError, OSError, OverflowError):
+                timestamp = manifest_path.stat().st_mtime
+                saved_text = datetime.fromtimestamp(timestamp).astimezone().strftime(
+                    "%Y-%m-%d %H:%M:%S %Z"
+                )
+            rows[session_id] = (session_id, config_name, timestamp, saved_text)
+
+    if not rows:
+        print("No saved sessions found.")
+        return 0
+
+    session_width = max(len("SESSION ID"), *(len(row[0]) for row in rows.values()))
+    config_width = max(len("CONFIG"), *(len(row[1]) for row in rows.values()))
+    print(f"{'SESSION ID':<{session_width}}  {'CONFIG':<{config_width}}  SAVED AT")
+    for session_id, config_name, _, saved_text in sorted(
+        rows.values(), key=lambda row: row[2], reverse=True
+    ):
+        print(f"{session_id:<{session_width}}  {config_name:<{config_width}}  {saved_text}")
     return 0
 
 
@@ -379,6 +581,11 @@ def resume_command(args: argparse.Namespace) -> int:
     config = config.with_overrides(
         task=session.get("task"), model=session.get("model"),
         backend=session.get("backend"), mode=session.get("mode"))
+    saved_tool_allowlist = session.get("tool_allowlist")
+    tool_allowlist = _parse_tool_allowlist(
+        ",".join(saved_tool_allowlist) if saved_tool_allowlist is not None else None,
+        mode=config.project.mode,
+    )
     config_revision = hashlib.sha256(config.path.read_bytes()).hexdigest()
     if session.get("config_revision") != config_revision:
         raise SessionError("Project config revision mismatch; session paused")
@@ -411,7 +618,8 @@ def resume_command(args: argparse.Namespace) -> int:
         store_root.save(session)
         try:
             code, _ = _run_session(config, scripted=args.scripted, session=session,
-                                   store=store_root, workspace=workspace)
+                                   store=store_root, workspace=workspace,
+                                   tool_allowlist=tool_allowlist)
             return code
         finally:
             latest = store_root.load(args.session_id)
@@ -430,10 +638,15 @@ def main(argv: list[str] | None = None) -> None:
                 f"{len(config.checks)} checks"
             )
             raise SystemExit(0)
+        if args.command == "help":
+            print_cli_help(parser, args.command_name)
+            raise SystemExit(0)
         if args.command == "projects":
             for project_id, config in ProjectRegistry(args.registry).list():
                 print(f"{project_id}\t{config.project.name}\t{config.path}")
             raise SystemExit(0)
+        if args.command == "session-list":
+            raise SystemExit(session_list_command(args))
         if args.command == "start":
             raise SystemExit(start_command(args))
         if args.command == "status":
