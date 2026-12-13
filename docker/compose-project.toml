@@ -1,0 +1,78 @@
+[project]
+name = "cosmic-python-compose"
+source = "../vendor/cosmic-python"
+runs_dir = "../.harness/project-runs"
+acceptance_dir = "../demo/cosmic_acceptance"
+start_commit = "17215904806967ee80a71ce0c6f771932382ed0f"
+writable = ["services.py", "model.py"]
+mode = "edit"
+task = """
+Implement the allocation-quantity behavior in this disposable checkout. Preserve positive-quantity behavior and all existing public signatures.
+Read relevant files before editing. In model.py, define model.InvalidQuantity once if needed and make Batch.can_allocate return False for qty <= 0 without raising. In services.allocate(line, repo, session), raise model.InvalidQuantity for qty <= 0 before repo.list(), SKU validation, model.allocate(), or session.commit().
+Ensure services.add_batch(ref, sku, qty, eta, repo, session) constructs model.Batch, calls repo.add(batch), then commits. Ensure services.deallocate(line, repo, session) calls Batch.deallocate(line) for every batch from repo.list(), then commits. Keep changes minimal and preserve positive-quantity behavior.
+Do not edit acceptance checks or existing tests. After implementation, run feature_acceptance first. If it fails, fix the reported cause before rerunning it. Then run regression, quality, and build. Do not claim completion unless all required checks pass.
+"""
+acceptance_criteria = [
+  "Positive quantity allocations retain their existing behavior and public signatures.",
+  "Zero and negative quantities are rejected by services.allocate with model.InvalidQuantity before repository access or commit.",
+  "Batch.can_allocate returns false for non-positive quantities.",
+  "add_batch and deallocate preserve the Stage 1 service contracts.",
+]
+
+[model]
+name = "qwen3.8:27b"
+endpoint = "http://host.docker.internal:11434/api/chat"
+timeout_seconds = 1800
+context_tokens = 16384
+predict_tokens = 512
+
+[limits]
+max_actions = 24
+max_inspection_actions = 4
+max_retries = 3
+max_file_bytes = 100000
+max_tool_output_bytes = 20000
+max_command_output_bytes = 50000
+max_repo_bytes = 50000000
+max_files = 5000
+max_context_chars = 32000
+
+[execution]
+backend = "docker"
+allow_local_process = false
+docker_image = "ai-coding-harness-compose:3.11"
+memory_mb = 512
+cpu_seconds = 30
+pids = 64
+
+[[checks]]
+name = "regression"
+kind = "regression"
+command = ["python3", "-m", "pytest", "-q", "test_batches.py", "test_allocate.py", "test_services.py", "test_repository.py", "test_orm.py"]
+cwd = "repo"
+model_allowed = true
+timeout_seconds = 60
+
+[[checks]]
+name = "feature_acceptance"
+kind = "acceptance"
+command = ["python3", "feature_check.py"]
+cwd = "acceptance"
+model_allowed = true
+timeout_seconds = 30
+
+[[checks]]
+name = "quality"
+kind = "lint"
+command = ["python3", "quality_check.py"]
+cwd = "acceptance"
+model_allowed = true
+timeout_seconds = 30
+
+[[checks]]
+name = "build"
+kind = "other"
+command = ["python3", "build_check.py"]
+cwd = "acceptance"
+model_allowed = true
+timeout_seconds = 30

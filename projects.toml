@@ -9,5 +9,5 @@ id = "target-service-pricing"
 config = "harness.target_service.toml"
 
 [[projects]]
-id = "cosmic-python-stage2"
-config = "harness.stage2.toml"
+id = "cosmic-python-demo"
+config = "docker/compose-project.toml"

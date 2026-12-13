@@ -1,4 +1,4 @@
-"""Protected Stage 2 feature acceptance check."""
+"""Protected product feature acceptance check."""
 
 from __future__ import annotations
 

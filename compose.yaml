@@ -1,0 +1,22 @@
+name: ai-coding-harness
+
+services:
+  harness:
+    image: ai-coding-harness-compose:3.11
+    build:
+      context: .
+      dockerfile: docker/compose-harness.Dockerfile
+    working_dir: ${PWD}
+    environment:
+      PYTHONPATH: ${PWD}
+    volumes:
+      # Use the same absolute path in the container and on the host. The Docker
+      # CLI in this service asks the host daemon to mount disposable run paths.
+      - type: bind
+        source: .
+        target: ${PWD}
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+    init: true
+    command: ["sleep", "infinity"]

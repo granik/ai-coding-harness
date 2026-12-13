@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stage1-coding-harness"
+name = "coding-harness"
 version = "0.1.0"
 description = "A bounded local coding harness for Ollama"
 requires-python = ">=3.11"

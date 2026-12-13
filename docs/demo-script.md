@@ -1,4 +1,4 @@
-# Four-minute Stage 2 demo
+# Four-minute product demo
 
 Target length: 3:40. Use the local scripted run for a deterministic capture; say
 clearly that it uses recorded replies rather than a live model.
@@ -16,14 +16,14 @@ reviewed TOML config.
 
 ## 0:25–1:05 — Show the protected feature baseline
 
-Show `harness.stage2.toml`: pinned Cosmic Python commit, only `model.py` and
+Show `docker/compose-project.toml`: pinned Cosmic Python commit, only `model.py` and
 `services.py` writable, explicit acceptance criteria, and regression,
 acceptance, quality, and build checks. The protected feature test is outside
 the copied repository. Show its expected initial failure:
 
 ```bash
 HARNESS_REPO="$PWD/vendor/cosmic-python" \
-  ./.venv/bin/python demo/stage2_cosmic_acceptance/feature_check.py
+  ./.venv/bin/python demo/cosmic_acceptance/feature_check.py
 ```
 
 Explain the failure: zero quantity was accepted by `Batch.can_allocate`.
@@ -35,13 +35,13 @@ Run the reproducible feature task:
 ```bash
 ./.venv/bin/python -m coding_harness start \
   --registry projects.toml \
-  --project cosmic-python-stage2 \
-  --scripted demo/stage2_scripted.jsonl
+  --project cosmic-python-demo \
+  --scripted demo/feature_scripted.jsonl
 ```
 
 Point out `find_symbols`, `module_dependencies`, and the two `read_file` calls.
 Show the edits across domain and service logic. The acceptance check covers
-positive callers, zero/negative errors, and the Stage 1 `add_batch` and
+positive callers, zero/negative errors, and the existing `add_batch` and
 `deallocate` APIs. The result should show 23 regression tests and the feature,
 quality, and build checks passing.
 
@@ -51,7 +51,7 @@ Copy the printed session ID and runs directory into:
 
 ```bash
 ./.venv/bin/python -m coding_harness status <session-id> \
-  --runs-dir .harness/stage2-runs
+  --runs-dir .harness/project-runs
 ```
 
 Show the task, counters, state, report, changed files, diff, and check statuses.
@@ -63,8 +63,8 @@ resume with the deterministic lifecycle tests:
 
 ```bash
 ./.venv/bin/python -m unittest \
-  tests.test_stage2.Stage2Tests.test_cancellation_interrupt_cleans_up_process_group \
-  tests.test_stage2.Stage2Tests.test_cli_resume_reopens_workspace_and_preserves_consumed_turns -v
+  tests.test_sessions.SessionTests.test_cancellation_interrupt_cleans_up_process_group \
+  tests.test_sessions.SessionTests.test_cli_resume_reopens_workspace_and_preserves_consumed_turns -v
 ```
 
 Explain that cancellation kills/reaps the whole command process group. Resume

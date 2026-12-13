@@ -1,12 +1,12 @@
 [project]
 name = "lab1-target-service-pricing"
-source = "../ollama-lab"
+source = "demo/target-service"
 runs_dir = ".harness/target-service-runs"
 acceptance_dir = "demo/target_service_acceptance"
 start_commit = "1509985163389bf4e123025106247f93d31b931b"
 writable = [
-  "target-service/orders/pricing.py",
-  "target-service/tests/test_student.py",
+  "orders/pricing.py",
+  "tests/test_student.py",
 ]
 mode = "edit"
 task = """Repair orders/pricing.py according to docs/business-rules.md. Keep validation and acceptance tests unchanged.

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$project_dir"
+
+exec docker compose -f "$project_dir/compose.yaml" exec harness \
+  uv run --no-project --python 3.11 python -m coding_harness "$@"

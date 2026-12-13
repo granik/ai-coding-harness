@@ -43,7 +43,8 @@ class OllamaModel:
         parsed = urllib.parse.urlsplit(config.endpoint)
         if (
             parsed.scheme != "http"
-            or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.hostname
+            not in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
             or parsed.username is not None
             or parsed.password is not None
         ):
